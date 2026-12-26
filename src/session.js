@@ -63,7 +63,14 @@ class Session {
 
   // ---- voice commands ----
 
-  async setVoice(on) {
+  setVoice(on) {
+    if (on && this.listener) return this.voiceReady;
+    const work = this.#changeVoice(on);
+    if (on) this.voiceReady = work;
+    return work;
+  }
+
+  async #changeVoice(on) {
     this.store.set({ voice: on });
     if (!on) {
       this.listener?.stop();
@@ -76,12 +83,20 @@ class Session {
       });
       this.listener = listener;
       try { await listener.start(); } catch (error) {
-        if (this.listener === listener) this.listener = null;
+        if (this.listener !== listener) return false;
+        listener.stop();
+        this.listener = null;
         this.store.set({ voice: false });
+        this.#updateVoice(false);
         throw error;
       }
-      if (this.listener !== listener) return; // turned off again while loading
+      if (this.listener !== listener) return false; // turned off again while loading
     }
+    this.#updateVoice(on);
+    return true;
+  }
+
+  #updateVoice(on) {
     // Showing as deafened tells everyone at a glance that the bot isn't listening.
     if (this.connection.state.status !== VoiceConnectionStatus.Destroyed && this.connection.joinConfig.selfDeaf === on) {
       this.connection.rejoin({ ...this.connection.joinConfig, selfDeaf: !on });
@@ -174,7 +189,7 @@ class Session {
   // ---- the "now playing" message ----
 
   panelContent() {
-    return playerPanel(this.player, { voiceOn: this.voiceOn, needsName: this.needsName, heard: this.heard, hasWindow: windowAvailable() });
+    return playerPanel(this.player, { voiceOn: this.voiceOn, voiceStarting: this.listener?.running === false, needsName: this.needsName, heard: this.heard, hasWindow: windowAvailable() });
   }
 
   /** Edits the panel in place, or reposts it at the bottom of the chat for a new song. */
@@ -188,7 +203,18 @@ class Session {
       const repost = this.panelFresh;
       this.panelFresh = false;
       if (this.closed || !this.textChannel) return;
-      await ensureArt([this.player.current, ...this.player.upcoming.slice(0, 2)], 2000);
+      // Only the current cover is visible. Never hold the controls up for artwork.
+      const track = this.player.current;
+      if (track && track.image === undefined && this.loadingArt !== track) {
+        this.loadingArt = track;
+        ensureArt([track], Infinity).then(() => {
+          if (this.loadingArt !== track) return;
+          this.loadingArt = null;
+          if (track === this.player.current && track.image) this.#refreshPanel();
+        }).catch(() => { if (this.loadingArt === track) this.loadingArt = null; });
+      }
+      const { tracks, index } = this.player;
+      ensureArt(tracks.slice(index + 1, index + 3), Infinity).catch(() => {});
       const content = this.panelContent();
       if (this.panel && !repost) { await this.panel.edit(content); return; }
       const old = this.panel;
@@ -262,10 +288,11 @@ export async function joinFor(member, textChannel) {
     session.checkAlone();
     session.startIdleTimer(); // in case nothing ends up playing
     if (session.store.settings.voice) {
-      try {
-        await session.setVoice(true);
-        session.say(voiceNotice(session.needsName));
-      } catch (error) { session.say(error instanceof UserError ? error.message : 'Voice commands couldn\'t start.'); }
+      session.setVoice(true).then((started) => {
+        if (started && session.voiceOn) session.say(voiceNotice(session.needsName));
+      }).catch((error) => {
+        if (!session.closed) session.say(error instanceof UserError ? error.message : "Voice commands couldn't start.");
+      });
     }
     return session;
   })();

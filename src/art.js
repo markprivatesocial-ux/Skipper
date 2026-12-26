@@ -87,6 +87,7 @@ export async function ensureArt(tracks, waitMs = 2500) {
     others.forEach((t) => busy.set(t, work));
   }
   const running = new Set(tracks.map((t) => t && busy.get(t)).filter(Boolean));
-  if (running.size) await Promise.race([Promise.all(running), new Promise((r) => { setTimeout(r, waitMs).unref(); })]);
+  if (waitMs === Infinity) await Promise.all(running);
+  else if (running.size) await Promise.race([Promise.all(running), new Promise((r) => { setTimeout(r, waitMs).unref(); })]);
   return missing.some((t) => t.image !== undefined);
 }

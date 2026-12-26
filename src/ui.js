@@ -22,7 +22,7 @@ const line = (t) => `${link(t, 60)}${t.artist ? ` · ${safe(t.artist, 40)}` : ''
 export const notice = (text) => ({ embeds: [new EmbedBuilder().setColor(COLOR).setDescription(text)] });
 
 /** The "now playing" message with its buttons. */
-export function playerPanel(player, { voiceOn, needsName, heard, hasWindow }) {
+export function playerPanel(player, { voiceOn, voiceStarting, needsName, heard, hasWindow }) {
   const track = player.current;
   if (!track) return { ...notice('Nothing is playing. Use `/play` or `/playlist browse` to start.'), components: [] };
 
@@ -39,7 +39,7 @@ export function playerPanel(player, { voiceOn, needsName, heard, hasWindow }) {
     ].filter(Boolean).join('\n'))
     .setFooter({ text: [
       `${player.upcoming.length} in queue`, `Volume ${player.volume}%`, loops[player.loop],
-      voiceOn ? (needsName ? 'Voice: say "Skipper" first' : 'Voice on') : 'Voice off',
+      voiceStarting ? 'Voice starting…' : voiceOn ? (needsName ? 'Voice: say "Skipper" first' : 'Voice on') : 'Voice off',
     ].join('  •  ') });
   if (track.image) embed.setThumbnail(track.image);
   return {
@@ -98,7 +98,7 @@ export const HELP = {
   embeds: [new EmbedBuilder().setColor(COLOR).setTitle('Skipper')
     .setDescription('Join a voice channel, then play something.')
     .addFields(
-      { name: 'Play music', value: '`/play` a song name or a link. It plays next, before the rest of a playlist. Links work from Spotify, Apple Music, YouTube, SoundCloud or Deezer\n`/queue` `/nowplaying` `/skip` `/previous` `/pause` `/resume` `/stop`\n`/volume` `/shuffle` `/loop`' },
+      { name: 'Play music', value: '`/play` a song name or a link. It plays next, before the rest of a playlist. Links work from Spotify, Apple Music, YouTube, SoundCloud or Deezer\n`/queue` `/nowplaying` `/skip` `/previous` `/pause` `/resume` `/stop`\n`/volume` `/shuffle` `/loop` `/stats`' },
       { name: 'Playlists (only you can see yours)', value: '`/playlist add` save a playlist from a link\n`/playlist import` save one from a CSV or text file\n`/playlist browse` open the pop-up with album covers. Use ⚙️ for light mode and other settings\n`/playlist play` play all of it\n`/playlist addsong` `/playlist refresh` `/playlist delete`' },
       { name: 'Voice commands', value: 'Turn them on with `/voice on`, then say **Skipper** first:\n“Skipper, play” · “Skipper, pause” · “Skipper, next song” · “Skipper, go back”\n“Skipper, volume up” · “Skipper, volume fifty” · “Skipper, mute”\n“Skipper, shuffle” · “Skipper, loop this song” · “Skipper, start over”\n“Skipper, what song is this” · “Skipper, leave”\n“Skipper, play” *any song* · “Skipper, play playlist” *name*' },
       { name: 'Voice privacy', value: 'Speech is turned into text on the computer running the bot, then dropped. Nothing is recorded or sent anywhere. `/voice ignoreme` makes the bot skip your voice.' },

@@ -36,6 +36,7 @@ Join a voice channel, then:
 | `/playlist refresh` | Loads the latest songs from the original link |
 | `/queue` | Shows what's next and lets you jump to a song |
 | `/voice on` | Starts listening for voice commands |
+| `/stats` | Privately shows startup times and how often the next song was ready. Timing starts after search and ends when the local player starts playing. |
 | `/help` | Lists everything |
 
 The player message also has buttons for all the basics.

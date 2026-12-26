@@ -24,6 +24,7 @@ export class Player extends EventEmitter {
     this.audio.on('error', () => {}); // always followed by Idle, which handles it
     this.resolveAudio = resolveAudio;
     this.openAudio = openAudio;
+    this.stats = { starts: 0, ready: 0, totalMs: 0, lastMs: 0 };
     this.run = 0; // goes up on every start or stop, so late results can be ignored
     this.failures = 0;
     this.stream = null;
@@ -164,7 +165,10 @@ export class Player extends EventEmitter {
       this.#dropPrepared();
       if (!next) return;
       const prepared = { track: next, promise: this.resolveAudio(next, 0) };
-      prepared.promise.catch(() => { if (this.prepared === prepared) this.prepared = null; }); // tried again when its turn comes
+      prepared.promise.then(
+        () => { prepared.ready = true; },
+        () => { if (this.prepared === prepared) this.prepared = null; },
+      );
       this.prepared = prepared;
     }, 1000).unref();
   }
@@ -180,7 +184,12 @@ export class Player extends EventEmitter {
     if (attempt === 0 && this.prepared?.track === track) {
       const { promise } = this.prepared;
       this.prepared = null;
-      return promise;
+      const run = this.run;
+      return promise.catch((error) => {
+        // A preload can fail just as we switch tracks. Retry only if still wanted.
+        if (this.run !== run) throw error;
+        return this.resolveAudio(track, 0);
+      });
     }
     this.#dropPrepared();
     return this.resolveAudio(track, attempt);
@@ -200,7 +209,10 @@ export class Player extends EventEmitter {
     this.#closeStream();
     this.audio.stop(true);
     const track = this.current;
-    if (fresh) this.emit('track', track);
+    if (fresh) {
+      this.startup = { at: performance.now(), ready: this.prepared?.track === track && this.prepared.ready };
+      this.emit('track', track);
+    }
     try {
       const source = await this.#fetch(track, attempt);
       if (run !== this.run) { source.stop?.(); return; } // skipped while it was loading
@@ -241,6 +253,14 @@ export class Player extends EventEmitter {
   }
 
   #onState(before, after) {
+    if (after.status === AudioPlayerStatus.Playing && after.resource.metadata?.run === this.run && this.startup) {
+      const stats = this.stats;
+      stats.lastMs = performance.now() - this.startup.at;
+      stats.totalMs += stats.lastMs;
+      stats.starts++;
+      if (this.startup.ready) stats.ready++;
+      this.startup = null; // resuming a paused song isn't another start
+    }
     if (after.status !== AudioPlayerStatus.Idle || before.status === AudioPlayerStatus.Idle) return;
     if (before.resource.metadata?.run !== this.run || !this.stream) return; // a song we already left
 

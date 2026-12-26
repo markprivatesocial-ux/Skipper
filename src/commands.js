@@ -52,6 +52,7 @@ export const definitions = [
       .addChoices({ name: 'Off', value: 'off' }, { name: 'This song', value: 'song' }, { name: 'The whole queue', value: 'queue' })),
   slash('volume', 'Set the volume')
     .addIntegerOption((o) => o.setName('percent').setDescription('0 to 100').setRequired(true).setMinValue(0).setMaxValue(100)),
+  slash('stats', 'Show playback timing for this voice session'),
   slash('help', 'What Skipper can do'),
 ].map((c) => c.toJSON());
 
@@ -163,7 +164,7 @@ async function playAll(interaction, playlist, mix) {
 const voiceCommands = {
   async on(interaction) {
     const session = await joinFor(interaction.member, interaction.channel);
-    if (!session.voiceOn) await session.setVoice(true);
+    if (!await session.setVoice(true)) return say(interaction, 'Voice startup cancelled.');
     await say(interaction, voiceNotice(session.needsName));
   },
   async off(interaction) {
@@ -217,6 +218,15 @@ const commands = {
     if (!session) throw new UserError('The queue is empty.');
     await say(interaction, queueView(session.player));
   },
+  async stats(i) {
+    const { starts, ready, lastMs, totalMs } = control(i).player.stats;
+    if (!starts) return say(i, 'No songs have started yet.');
+    return say(i, [
+      '**Playback this session**',
+      `Time from track selection to playback • Last ${Math.round(lastMs)} ms • Average ${Math.round(totalMs / starts)} ms`,
+      `Preload ready at selection • ${ready} of ${starts} starts`,
+    ].join('\n'));
+  },
   skip: async (i) => say(i, control(i).player.skip() ? '⏭️ Skipped.' : 'Nothing is playing.'),
   previous: async (i) => say(i, control(i).player.previous() ? '⏮️ Going back.' : 'There\'s nothing to go back to.'),
   pause: async (i) => say(i, control(i).player.pause() ? '⏸️ Paused.' : 'Nothing is playing right now.'),
@@ -250,7 +260,7 @@ async function onButton(interaction) {
       quieter: () => session.setVolume(player.volume - 10), louder: () => session.setVolume(player.volume + 10),
       voice: async () => {
         const on = !session.voiceOn;
-        await session.setVoice(on);
+        if (!await session.setVoice(on)) return;
         if (on) session.say(voiceNotice(session.needsName));
       },
       stop: () => session.leave(),
@@ -331,7 +341,7 @@ async function onModal(interaction) {
   await interaction.editReply(await draw(interaction, state));
 }
 
-const PRIVATE = new Set(['nowplaying', 'queue', 'help', 'playlist']); // only the person who typed it sees the reply
+const PRIVATE = new Set(['stats', 'nowplaying', 'queue', 'help', 'playlist']); // only the person who typed it sees the reply
 
 /** /playlist browse opens the real window where that's set up. Everyone else gets the message version. */
 async function openedWindow(interaction) {

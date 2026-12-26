@@ -210,7 +210,7 @@ async function act(visit, guild, body) {
     case 'voice': {
       const session = control();
       const on = !session.voiceOn;
-      await session.setVoice(on);
+      if (!await session.setVoice(on)) return { say: 'Voice startup cancelled' };
       if (on) session.say(voiceNotice(!store.settings.nameOptional));
       return { say: on ? 'Listening for voice commands' : 'Voice commands are off' };
     }

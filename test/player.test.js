@@ -62,6 +62,9 @@ test('plays through the queue and reports the end', async () => {
   p.on('finished', () => { finished++; });
   p.add([track('short1'), track('short2')]);
   await until(() => p.index === 1 && playing(p));
+  assert.equal(p.stats.starts, 2);
+  assert.equal(p.stats.ready, 1);
+  assert.ok(p.stats.totalMs >= p.stats.lastMs);
   await until(() => finished === 1);
   assert.equal(p.current, null);
   p.add([track('long')]); // adding after the end starts again
@@ -190,4 +193,22 @@ test('a friend\'s request plays before the rest of a playlist', async () => {
   assert.equal(p.current.title, 'new0');
   assert.deepEqual(p.upcoming.map((t) => t.title), ['friend2', 'new1']);
   p.destroy();
+});
+
+test('a preload failing during a skip gets one fresh attempt', async (t) => {
+  const preload = Promise.withResolvers();
+  let attempts = 0;
+  const p = makePlayer(async (song) => {
+    if (song.title === 'second' && ++attempts === 1) return preload.promise;
+    return { url: `${base}/long.mp3`, headers: {}, durationMs: 30_000 };
+  });
+  t.after(() => p.destroy());
+  p.add([track('first'), track('second')]);
+  await until(() => attempts === 1);
+  p.skip();
+  preload.reject(new Error('interrupted'));
+  await until(() => playing(p));
+  assert.equal(p.current.title, 'second');
+  assert.equal(attempts, 2);
+  assert.equal(p.stats.ready, 0);
 });

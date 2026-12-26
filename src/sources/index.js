@@ -1,3 +1,4 @@
+import { cachedSearch } from './search-cache.js';
 import { config, UserError } from '../config.js';
 import { makeTrack, rankMatches, trackLabel } from '../tracks.js';
 import { ytdlpFetch, ytdlpJson } from '../ytdlp.js';
@@ -76,11 +77,15 @@ export async function loadLink(link) {
 }
 
 export async function search(query, source = config.audioSources[0], count = 5) {
+  return searchPages(query, source, count);
+}
+
+const searchPages = cachedSearch(async (query, source, count) => {
   const info = source === 'soundcloud'
     ? await ytdlpJson(`scsearch${Math.min(count, 3)}:${query}`, ['--ignore-errors', '--ignore-no-formats-error'])
     : await ytdlpJson(`ytsearch${count}:${query}`, ['--flat-playlist']);
   return (info.entries ?? []).filter((e) => e?.title).map((e) => fromYtdlp(e, source));
-}
+});
 
 /** What /play does with whatever was typed: open a link, or search for the words. */
 export async function find(query) {
