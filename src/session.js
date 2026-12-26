@@ -39,7 +39,12 @@ class Session {
     this.connection.on(VoiceConnectionStatus.Disconnected, () => this.#reconnectOrLeave());
     this.connection.on(VoiceConnectionStatus.Destroyed, () => this.#cleanUp());
 
-    this.player.on('track', () => { clearTimeout(this.idleTimer); this.#refreshPanel({ fresh: true }); });
+    this.skipVotes = new Set();
+    this.player.on('track', () => {
+      this.skipVotes.clear();
+      clearTimeout(this.idleTimer);
+      this.#refreshPanel({ fresh: true });
+    });
     this.player.on('update', () => this.#refreshPanel());
     this.player.on('trackError', (track, error) => {
       console.error(`Couldn't play "${trackLabel(track)}":`, error.message);
@@ -233,9 +238,27 @@ class Session {
     this.idleTimer = setTimeout(() => { if (!this.player.current) this.leave(); }, config.leaveWhenIdleMs);
   }
 
+  voteSkip(userId) {
+    if (!this.player.current) return 'Nothing is playing.';
+    const people = this.guild.channels.cache.get(this.channelId)?.members.filter((m) => !m.user.bot);
+    if (!people?.has(userId)) throw new UserError('Join my voice channel to vote.');
+    const needed = Math.floor(people.size / 2) + 1;
+    const duplicate = this.skipVotes.has(userId);
+    this.skipVotes.add(userId);
+    const count = this.skipVotes.size;
+    if (count >= needed) {
+      this.skipVotes.clear();
+      this.player.skip();
+      return `⏭️ Skipped with ${count} of ${people.size} votes.`;
+    }
+    return `${duplicate ? 'Already voted.' : 'Vote recorded.'} ${count}/${needed} votes needed to skip. Use \`/voteskip\` to vote.`;
+  }
+
   /** Called whenever people join, leave or move. */
   checkAlone() {
-    const people = this.guild.channels.cache.get(this.channelId)?.members.filter((m) => !m.user.bot).size ?? 0;
+    const members = this.guild.channels.cache.get(this.channelId)?.members;
+    for (const id of this.skipVotes) if (!members?.has(id)) this.skipVotes.delete(id);
+    const people = members?.filter((m) => !m.user.bot).size ?? 0;
     clearTimeout(this.aloneTimer);
     if (people === 0) this.aloneTimer = setTimeout(() => this.leave(), config.leaveWhenAloneMs);
   }

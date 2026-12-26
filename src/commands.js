@@ -41,6 +41,7 @@ export const definitions = [
     .addSubcommand((s) => s.setName('ignoreme').setDescription('Make the bot ignore your voice, or undo that')),
   slash('nowplaying', 'Show the player'),
   slash('queue', 'See what\'s coming up'),
+  slash('voteskip', 'Vote to skip the song with a majority of people in voice'),
   slash('skip', 'Go to the next song'),
   slash('previous', 'Go back a song'),
   slash('pause', 'Pause the music'),
@@ -228,6 +229,7 @@ const commands = {
     ].join('\n'));
   },
   skip: async (i) => say(i, control(i).player.skip() ? '⏭️ Skipped.' : 'Nothing is playing.'),
+  voteskip: async (i) => say(i, control(i).voteSkip(i.user.id)),
   previous: async (i) => say(i, control(i).player.previous() ? '⏮️ Going back.' : 'There\'s nothing to go back to.'),
   pause: async (i) => say(i, control(i).player.pause() ? '⏸️ Paused.' : 'Nothing is playing right now.'),
   resume: async (i) => say(i, control(i).player.resume() ? '▶️ Resumed.' : 'Nothing is paused.'),

@@ -34,6 +34,7 @@ Join a voice channel, then:
 | `/playlist play` | Plays a whole playlist, shuffled if you like |
 | `/playlist addsong` | Adds a song to a playlist, or starts a new one |
 | `/playlist refresh` | Loads the latest songs from the original link |
+| `/voteskip` | Vote once per song. A majority of people in voice skips it. Bots don’t count. The regular `/skip` still works immediately. |
 | `/queue` | Shows what's next and lets you jump to a song |
 | `/voice on` | Starts listening for voice commands |
 | `/stats` | Privately shows startup times and how often the next song was ready. Timing starts after search and ends when the local player starts playing. |
