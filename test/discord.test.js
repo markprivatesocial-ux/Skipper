@@ -135,6 +135,14 @@ test('clear messages when something is not possible', async () => {
   assert.match(text(await run('slash', { commandName: 'play' }, { song: 'x' })), /Join a voice channel first/);
   assert.match(text(await run('slash', { commandName: 'skip' })), /not playing anything/);
   assert.match(text(await run('button', { customId: 'p|skip' })), /not playing anything/);
+
+  // Any song can be typed, with no playlist and nothing playing.
+  const [[kind, form]] = await run('button', { customId: 'p|song' });
+  assert.equal(kind, 'modal');
+  const answer = (value) => ({ customId: form.toJSON().custom_id, fields: { getTextInputValue: () => value } });
+  assert.match(text(await run('modal', answer('Blinding Lights The Weeknd'))), /Join a voice channel first/);
+  assert.match(text(await run('modal', answer('  '))), /Type a song name/);
+  assert.ok(checkMessage(playerPanel({ current: null }, {})).components[0].components.some((c) => c.custom_id === 'p|song'));
   assert.match(text(await run('slash', { commandName: 'playlist' }, { sub: 'play', name: 'nope' })), /don't have a playlist called/);
   assert.match(text(await run('slash', { commandName: 'playlist' }, { sub: 'add', link: 'hello' })), /isn't a link/);
   const id = storeFor('123').for('42').get('Gym').id;
@@ -152,7 +160,7 @@ test('settings and playlists are saved to disk', async () => {
   const saved = JSON.parse(fs.readFileSync(path.join(folder, 'servers', '123.json'), 'utf8'));
   assert.equal(saved.settings.nameOptional, true);
   assert.deepEqual(saved.settings.ignored, ['42']);
-  assert.equal(Object.values(saved.playlists).at(-1).name, 'Kept');
+  assert.ok(Object.values(saved.playlists).some((p) => p.name === 'Kept')); // IDs are random, so the order isn't fixed
 });
 
 test('buttons and views allow for the Discord window', async (t) => {

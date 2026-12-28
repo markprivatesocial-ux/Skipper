@@ -8,7 +8,7 @@ import { parseList } from './import-list.js';
 import { coverage, readWhole, syncPlaylist, syncReply } from './sync.js';
 import { startTailscale, tailscaleOn } from './tailscale.js';
 import { changeSetting, settingsFor } from './people.js';
-import { pageQuestion, popup, readPopupId, searchQuestion } from './popup.js';
+import { pageQuestion, popup, readPopupId, searchQuestion, songQuestion } from './popup.js';
 import { openAt, opensByItself } from './window-server.js';
 import { button, HELP, link, notice, queueView, row, SOURCE_NAMES } from './ui.js';
 
@@ -16,8 +16,8 @@ const slash = (name, description) => new SlashCommandBuilder().setName(name).set
 const nameOption = (required) => (o) => o.setName('name').setDescription('Which playlist').setRequired(required).setAutocomplete(true);
 
 export const definitions = [
-  slash('play', 'Play a song, album or playlist')
-    .addStringOption((o) => o.setName('song').setDescription('A song name or a link').setRequired(true).setMaxLength(500).setAutocomplete(true))
+  slash('play', 'Play any song. Type its name and artist, no playlist needed')
+    .addStringOption((o) => o.setName('song').setDescription('Song and artist, or a link').setRequired(true).setMaxLength(500).setAutocomplete(true))
     .addStringOption((o) => o.setName('when').setDescription('When to play it (default: up next, before the playlist)')
       .addChoices({ name: 'Up next, before the playlist', value: 'soon' }, { name: 'Right now', value: 'now' }, { name: 'After everything else', value: 'end' })),
   slash('playlist', 'Save, browse and play your own private playlists')
@@ -198,26 +198,27 @@ const voiceCommands = {
   },
 };
 
+async function playSong(interaction, song, when = 'soon') {
+  const requestedAt = performance.now();
+  if (!interaction.member.voice.channel) throw new UserError('Join a voice channel first, then try again.');
+  const session = joinFor(interaction.member, interaction.channel); // joins while the song is being found
+  const found = await find(song);
+  if (session.closed) await session.connected.then(() => { throw new UserError('I was asked to leave before that song was ready.'); });
+  // Only single songs count as requests. A whole playlist would make everyone else's songs wait behind it.
+  const single = found.tracks.length === 1;
+  const idle = !session.player.current;
+  const { upcoming } = session.player;
+  const firstOther = upcoming.findIndex((t) => !t.requested);
+  const ahead = firstOther < 0 ? upcoming.length : firstOther;
+  session.player.add(tag(found.tracks, interaction).map((t) => (single ? { ...t, requested: true } : t)), when, requestedAt);
+  await session.connected;
+  const what = found.tracks.length === 1 ? `**${link(found.tracks[0])}**` : `**${escapeMarkdown(found.name ?? 'that list')}** (${count(found.tracks.length)})`;
+  return idle || when === 'now' ? `▶️ Playing ${what}.` : when === 'end' ? `Added ${what} to the end of the queue.`
+    : ahead > 0 ? `${what} is coming up after ${ahead} other request${ahead === 1 ? '' : 's'}.` : `${what} plays next.`;
+}
+
 const commands = {
-  async play(interaction) {
-    const requestedAt = performance.now();
-    if (!interaction.member.voice.channel) throw new UserError('Join a voice channel first, then try again.');
-    const session = joinFor(interaction.member, interaction.channel); // joins while the song is being found
-    const found = await find(interaction.options.getString('song'));
-    if (session.closed) await session.connected.then(() => { throw new UserError('I was asked to leave before that song was ready.'); });
-    const when = interaction.options.getString('when') ?? 'soon';
-    // Only single songs count as requests. A whole playlist would make everyone else's songs wait behind it.
-    const single = found.tracks.length === 1;
-    const idle = !session.player.current;
-    const { upcoming } = session.player;
-    const firstOther = upcoming.findIndex((t) => !t.requested);
-    const ahead = firstOther < 0 ? upcoming.length : firstOther;
-    session.player.add(tag(found.tracks, interaction).map((t) => (single ? { ...t, requested: true } : t)), when, requestedAt);
-    await session.connected;
-    const what = found.tracks.length === 1 ? `**${link(found.tracks[0])}**` : `**${escapeMarkdown(found.name ?? 'that list')}** (${count(found.tracks.length)})`;
-    return idle || when === 'now' ? `▶️ Playing ${what}.` : when === 'end' ? `Added ${what} to the end of the queue.`
-      : ahead > 0 ? `${what} is coming up after ${ahead} other request${ahead === 1 ? '' : 's'}.` : `${what} plays next.`;
-  },
+  play: (interaction) => playSong(interaction, interaction.options.getString('song'), interaction.options.getString('when') ?? undefined),
   playlist: (interaction) => playlistCommands[interaction.options.getSubcommand()](interaction),
   voice: (interaction) => voiceCommands[interaction.options.getSubcommand()](interaction),
   async nowplaying(interaction) {
@@ -271,6 +272,7 @@ async function onButton(interaction) {
   }
 
   if (area === 'p') {
+    if (op === 'song') return interaction.showModal(songQuestion());
     if (op === 'queue') {
       const session = getSession(interaction.guildId);
       const view = session ? queueView(session.player) : notice('The queue is empty.');
@@ -362,6 +364,10 @@ async function onPopup(interaction) {
 async function onModal(interaction) {
   const { what, state } = readPopupId(interaction.customId);
   const answer = interaction.fields.getTextInputValue('text').trim();
+  if (what === 'song') {
+    if (!answer) throw new UserError('Type a song name first.');
+    return say(interaction, await afterAck(playSong(interaction, answer), interaction.deferReply({ flags: MessageFlags.Ephemeral })));
+  }
   await interaction.deferUpdate();
   if (state.id !== 'all' && !shelfOf(interaction).get(state.id)) throw new UserError('That playlist was deleted.');
   if (what === 'search') Object.assign(state, { search: answer, page: 0 });

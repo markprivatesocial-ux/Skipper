@@ -8,7 +8,7 @@ import { find, NoMatch } from './sources/index.js';
 import { storeFor } from './store.js';
 import { shuffled, trackLabel } from './tracks.js';
 import { notice, playerPanel, link } from './ui.js';
-import { distance, parseCommand, spokenTitle } from './voice/intents.js';
+import { distance, isComplete, parseCommand, spokenTitle } from './voice/intents.js';
 import { Listener } from './voice/listener.js';
 import { windowAvailable } from './window-server.js';
 
@@ -127,6 +127,7 @@ class Session {
         connection: this.connection,
         isIgnored: (id) => this.store.settings.ignored.includes(id) || this.guild.members.cache.get(id)?.user.bot === true,
         onHeard: (...args) => this.#onSpeech(...args),
+        onEarly: (...args) => this.#onPause(...args),
         onForget: (id) => {
           this.named.delete(id);
           if (this.heard?.id === id) { this.heard = null; this.#refreshPanel(); }
@@ -157,6 +158,15 @@ class Session {
   #deafen(selfDeaf) {
     if (this.connection.state.status === VoiceConnectionStatus.Destroyed || this.connection.joinConfig.selfDeaf === selfDeaf) return;
     this.connection.rejoin({ ...this.connection.joinConfig, selfDeaf });
+  }
+
+  /** Carries out a finished command at the first short pause. Returns whether it did. */
+  async #onPause(userId, text, at, active) {
+    const waiting = this.named.get(userId);
+    const named = Boolean(waiting && at < waiting.until);
+    if (named && waiting.title || !isComplete(text, { needsName: this.needsName, named, waitForTitle: !this.player.paused })) return false;
+    await this.#onSpeech(userId, text, null, at, active);
+    return true;
   }
 
   async #onSpeech(userId, first, askAgain, at, active) {
@@ -212,6 +222,7 @@ class Session {
       if (this.lastVoice.get(key) === at) this.lastVoice.delete(key);
     }, 1500).unref();
     this.voiceStats.accepted++;
+    console.log(`Voice command: ${type}`); // never the words
 
     // A slow song search must not hold up the next command from this speaker.
     this.#runVoice(command, member, valid, at).catch((error) => {

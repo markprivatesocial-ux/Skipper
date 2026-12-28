@@ -59,7 +59,7 @@ async function call(t, { beforeStart, loadLarge = async () => {} } = {}) {
     for: () => ({ list: () => [] }),
   };
   search = async (title) => ({ tracks: [{ title }] });
-  detector = { acceptWaveform() {}, isEmpty: () => true, flush() {}, reset() {} };
+  detector = { acceptWaveform() {}, isEmpty: () => true, isDetected: () => false, flush() {}, reset() {} };
   transcriber = { loadLarge, opinions: ({ text, again }) => [async () => text, again] };
   const speaking = Object.assign(new EventEmitter(), { users: new Map() });
   connection = Object.assign(new EventEmitter(), {
@@ -270,6 +270,7 @@ test('an eight-second utterance sends the last five seconds to recognition', asy
   detector.pop = () => { detector.isEmpty = () => true; };
   receiver.speaking.emit('start', 'a');
   const speaker = session.listener.speakers.get('a');
+  speaker.recent = Array.from({ length: 250 }, (_, i) => samples.slice(i * 512, (i + 1) * 512)); // what it heard before this
   let tail;
   speaker.onSentence = (s) => { tail = s; };
   speaker.end();
@@ -333,4 +334,100 @@ test('a slow search does not block pause or expose a failed query', async (t) =>
   await Promise.all([song, pause]);
   await tick();
   assert.deepEqual(chat, ["I couldn't play that song."]);
+});
+
+/** Someone says `text` and pauses for a moment, but hasn't clearly finished. */
+function pause(session, text, turn, to = 16000, id = 'a') {
+  session.listener.connection.receiver.speaking.emit('start', id);
+  const speaker = session.listener.speakers.get(id);
+  speaker.turn = turn;
+  turn.to = to;
+  speaker.onPause({ text, length: to }, turn, to);
+  return speaker;
+}
+
+test('a finished command runs at the first pause, once, and leaves the next one alone', async (t) => {
+  const { session, actions } = await call(t);
+  const turn = { from: 0 };
+  const speaker = pause(session, 'Skipper pause', turn);
+  await speaker.work;
+  assert.deepEqual(actions, ['pause']);
+  assert.equal(speaker.turn, null);
+  speaker.onSentence({ text: 'Skipper pause', length: 16000 }, turn, 16000); // the same words when the sentence ends
+  await speaker.work;
+  assert.deepEqual(actions, ['pause']);
+  speaker.onSentence({ text: 'Skipper skip', length: 16000 }, { from: 20000 }, 40000);
+  await speaker.work;
+  assert.deepEqual(actions, ['pause', 'skip']);
+});
+
+test('nothing runs early without the name, or while a song title may follow', async (t) => {
+  const { session, say, actions } = await call(t);
+  for (const words of ['pause', 'next song', 'Skipper', 'Skipper play', 'Skipper play blinding', 'Skipper loop']) {
+    const turn = { from: 0 };
+    const speaker = pause(session, words, turn);
+    await speaker.work;
+    assert.equal(speaker.turn, turn, words);
+  }
+  assert.deepEqual(actions, []);
+  await say('Skipper');
+  await pause(session, 'pause', { from: 0 }).work; // the name, a breath, then the command
+  assert.deepEqual(actions, ['pause']);
+});
+
+test('text from the last pause is used again instead of being worked out twice', async (t) => {
+  const { session, actions } = await call(t);
+  let decodes = 0;
+  transcriber.opinions = ({ text }) => [async () => { decodes++; return text; }];
+  const turn = { from: 0 };
+  const speaker = pause(session, 'Skipper play Stay', turn);
+  speaker.onSentence({ text: 'Skipper play Stay', length: 16000 }, turn, 16000);
+  await speaker.work;
+  await tick();
+  assert.deepEqual([decodes, actions], [1, [['stay', 'a', 'now']]]);
+});
+
+test('broken call keys are replaced, once at a time', async (t) => {
+  const { receiver } = await call(t);
+  const asked = [];
+  const dave = { lastTransitionId: 0, reinitializing: false, recoverFromInvalidTransition(id) { asked.push(id); this.reinitializing = true; } };
+  connection.state.networking = { state: { dave } };
+  receiver.speaking.emit('start', 'a');
+  receiver.subscriptions.get('a').emit('error', new Error('Failed to decrypt'));
+  receiver.subscriptions.get('a').emit('error', new Error('Failed to decrypt'));
+  assert.deepEqual(asked, [0]);
+  dave.reinitializing = false;
+  dave.lastTransitionId = 7; // the library recovers from these itself
+  receiver.subscriptions.get('a').emit('error', new Error('Failed to decrypt'));
+  assert.deepEqual(asked, [0]);
+});
+
+test('a loud click does not make someone quieter', async (t) => {
+  const { receiver, session } = await call(t);
+  receiver.speaking.emit('start', 'a');
+  const speaker = session.listener.speakers.get('a');
+  const before = speaker.voice;
+  speaker.decoder = { decode: () => Buffer.alloc(1280, 0x40) };
+  for (let i = 0; i < 10; i++) speaker.packet(Buffer.from([1]));
+  assert.ok(speaker.voice > before * 2);
+  speaker.end();
+  assert.equal(speaker.voice, before);
+});
+
+test('when Discord says someone stopped talking, the command is checked right away', async (t) => {
+  const { receiver, session } = await call(t);
+  receiver.speaking.emit('start', 'a');
+  const speaker = session.listener.speakers.get('a');
+  const paused = [];
+  speaker.onPause = (samples, turn, to) => paused.push(to);
+  speaker.decoder = { decode: () => Buffer.alloc(1280) };
+  detector.isDetected = () => true; // background noise, so it never hears a pause by itself
+  detector.flush = () => { detector.isEmpty = () => false; detector.isDetected = () => false; };
+  detector.front = () => ({ start: 0, samples: new Float32Array(16000) });
+  detector.pop = () => { detector.isEmpty = () => true; };
+  speaker.packet(Buffer.from([1]));
+  assert.deepEqual(paused, []);
+  speaker.packet(Buffer.from([0xf8, 0xff, 0xfe]));
+  speaker.packet(Buffer.from([0xf8, 0xff, 0xfe]));
+  assert.deepEqual(paused, [16000]);
 });

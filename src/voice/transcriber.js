@@ -58,11 +58,11 @@ async function create() {
     loadLarge, stats,
     /**
      * Audio is turned into text in memory on this computer and then dropped.
-     * Returns one function per model. They mishear different things, so the second
+     * Returns one function per model. `later` lets finished sentences go first. They mishear different things, so the second
      * is worth asking when the first one didn't catch a command.
      */
     opinions: (samples) => [large, small].filter(Boolean).map((recognizer, i) =>
-      (active) => run(recognizer, samples, i > 0, active)),
+      (active, later = i > 0) => run(recognizer, samples, later, active)),
   };
 }
 
@@ -112,7 +112,7 @@ export function createSpeechDetector() {
   const { Vad } = sherpa();
   return new Vad({
     sileroVad: {
-      model: FILES.vad, threshold: 0.45, minSpeechDuration: 0.12, minSilenceDuration: 0.55,
+      model: FILES.vad, threshold: 0.45, minSpeechDuration: 0.12, minSilenceDuration: 0.15, // the listener decides when a sentence is over
       windowSize: 512, maxSpeechDuration: 10,
     },
     sampleRate: 16000, numThreads: 1, provider: 'cpu', debug: 0,

@@ -27,7 +27,7 @@ Join a voice channel, then:
 
 | Command | What it does |
 |---|---|
-| `/play` | Plays a song by name, or any link. Pause while typing to pick from suggestions. It goes ahead of the rest of a playlist |
+| `/play` | Plays any song. Type its name and artist, or paste a link. No playlist needed. You can also press **Play a song** under the player. Pause while typing to pick from suggestions. It goes ahead of the rest of a playlist |
 | `/playlist add` | Saves a playlist or album from a link |
 | `/playlist browse` | Opens a pop-up with album covers, song names and artists. Press a number to play that song |
 | `/playlist import` | Saves a playlist from a CSV or text file, with any number of songs |

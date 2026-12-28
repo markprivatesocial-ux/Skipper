@@ -198,3 +198,16 @@ export function parseCommand(text, { needsName = true, named = false, waitForTit
   const start = words.findIndex((w) => !LEAD_INS.has(w));
   return start >= 0 && distance(words[start], 'skipper') <= 1 ? { type: 'unknown' } : null;
 }
+
+// What could still follow after a short pause and change the meaning: "loop" / "loop the queue", "play" / "play <song>".
+const COULD_FOLLOW = ['the queue', 'back', 'xyzzy'];
+
+/** Whether this can be carried out right away, without waiting to hear if more is coming. */
+export function isComplete(text, options) {
+  const command = parseCommand(text, options);
+  if (!command || ['name', 'unknown', 'awaitTitle', 'play', 'volume'].includes(command.type)) return false;
+  return COULD_FOLLOW.every((more) => {
+    const longer = parseCommand(`${text} ${more}`, options);
+    return !longer || longer.type === 'unknown' || longer.type === command.type;
+  });
+}

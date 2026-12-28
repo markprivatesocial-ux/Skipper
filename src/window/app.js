@@ -440,7 +440,7 @@ function drawCards() {
   if (!strip.children.length) {
     const add = buttonFor('Add a playlist', ADD, importList);
     add.className = 'firstCard';
-    add.append(make('strong', '', 'Add a playlist'), make('span', '', 'Paste a link here or use /playlist import in Discord.'));
+    add.append(make('strong', '', 'Add a playlist'), make('span', '', 'Paste a link here. Or skip this and search for any song.'));
     strip.append(add);
   }
   updateArrows('cards');

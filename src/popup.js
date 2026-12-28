@@ -110,4 +110,5 @@ function settingsRows(look, here) {
 const question = (what, here, title, label, max) => new ModalBuilder().setCustomId(popupId(what, here)).setTitle(title)
   .addComponents(row(new TextInputBuilder().setCustomId('text').setLabel(label).setStyle(TextInputStyle.Short).setMaxLength(max)));
 export const searchQuestion = (here) => question('search', { ...here, search: '' }, 'Search', here.id === 'all' ? 'Playlist name' : 'Song, artist or album', 50);
+export const songQuestion = () => question('song', { id: '', page: 0, search: '' }, 'Play a song', 'Song and artist, or a link', 500);
 export const pageQuestion = (here) => question('page', here, 'Go to page', 'Page number', 7);
