@@ -1,10 +1,12 @@
 import { escapeMarkdown, InteractionContextType, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { UserError } from './config.js';
 import { getSession, joinFor, requireSameChannel, voiceNotice } from './session.js';
-import { find, loadLink, parseLink } from './sources/index.js';
+import { find, loadLink, parseLink, search, warm } from './sources/index.js';
 import { storeFor } from './store.js';
-import { shuffled } from './tracks.js';
+import { shuffled, trackLabel } from './tracks.js';
 import { parseList } from './import-list.js';
+import { coverage, readWhole, syncPlaylist, syncReply } from './sync.js';
+import { startTailscale, tailscaleOn } from './tailscale.js';
 import { changeSetting, settingsFor } from './people.js';
 import { pageQuestion, popup, readPopupId, searchQuestion } from './popup.js';
 import { openAt, opensByItself } from './window-server.js';
@@ -15,7 +17,7 @@ const nameOption = (required) => (o) => o.setName('name').setDescription('Which 
 
 export const definitions = [
   slash('play', 'Play a song, album or playlist')
-    .addStringOption((o) => o.setName('song').setDescription('A song name or a link').setRequired(true).setMaxLength(500))
+    .addStringOption((o) => o.setName('song').setDescription('A song name or a link').setRequired(true).setMaxLength(500).setAutocomplete(true))
     .addStringOption((o) => o.setName('when').setDescription('When to play it (default: up next, before the playlist)')
       .addChoices({ name: 'Up next, before the playlist', value: 'soon' }, { name: 'Right now', value: 'now' }, { name: 'After everything else', value: 'end' })),
   slash('playlist', 'Save, browse and play your own private playlists')
@@ -31,6 +33,9 @@ export const definitions = [
     .addSubcommand((s) => s.setName('addsong').setDescription('Add a song to a playlist, or start a new one')
       .addStringOption(nameOption(true))
       .addStringOption((o) => o.setName('song').setDescription('A song name or link (default: what\'s playing now)').setMaxLength(500)))
+    .addSubcommand((s) => s.setName('sync').setDescription('Add new songs by itself from a shared Apple Music playlist')
+      .addStringOption(nameOption(true))
+      .addStringOption((o) => o.setName('link').setDescription('The Apple Music playlist\'s share link').setRequired(true).setMaxLength(500)))
     .addSubcommand((s) => s.setName('refresh').setDescription('Load the latest songs from the original link').addStringOption(nameOption(true)))
     .addSubcommand((s) => s.setName('delete').setDescription('Remove a saved playlist').addStringOption(nameOption(true))),
   slash('voice', 'Control the music by talking')
@@ -77,6 +82,7 @@ function findPlaylist(interaction, value = interaction.options.getString('name')
   return playlist;
 }
 
+const bare = ({ requestedBy, requested, ...t }) => t;
 const saved = (playlist, extra = '') => ({
   ...notice(`Saved **${escapeMarkdown(playlist.name)}** with ${count(playlist.tracks.length)}.${extra}`),
   components: [row(button(`o|${playlist.id}`, '🎶', 'Browse it'))],
@@ -98,9 +104,7 @@ const playlistCommands = {
     const playlist = shelfOf(interaction).add({
       ...loaded, name: interaction.options.getString('name') ?? loaded.name,
     });
-    const missing = !loaded.partial ? '' : loaded.source === 'spotify'
-      ? '\nSpotify only shared the start of it. To load all of it, whoever runs the bot can connect Spotify (see the README), or use `/playlist import`.'
-      : `\nApple's page only lists the start of it${loaded.total ? ` (${count(loaded.total)} in total)` : ''}. To add all of it, export the playlist to a file and use \`/playlist import\`.`;
+    const missing = loaded.capped ? `\n${readWhole(shelfOf(interaction), playlist)}` : loaded.partial ? `\n${coverage(loaded)} To load a full export, use \`/playlist import\`.` : '';
     await say(interaction, saved(playlist, missing));
   },
   async import(interaction) {
@@ -109,6 +113,7 @@ const playlistCommands = {
     const response = await fetch(file.url, { signal: AbortSignal.timeout(30_000) }).catch(() => null);
     if (!response?.ok) throw new UserError('I couldn\'t download that file from Discord. Try again.');
     const tracks = parseList(Buffer.from(await response.arrayBuffer()));
+    if (!tracks.length) throw new UserError('I couldn\'t find any songs in that file.');
     const name = interaction.options.getString('name') ?? file.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ');
     const playlist = shelfOf(interaction).add({ name, tracks, source: 'custom' });
     await say(interaction, saved(playlist));
@@ -130,23 +135,24 @@ const playlistCommands = {
     const playing = getSession(interaction.guildId)?.player.current;
     if (!query && !playing) throw new UserError('Nothing is playing, so tell me which song to add.');
     const tracks = query ? (await find(query)).tracks : [playing];
-    const clean = tracks.map(({ requestedBy, ...t }) => t);
+    const clean = tracks.map((t) => ({ ...bare(t), byHand: true }));
     let playlist = store.get(name);
     if (playlist) {
       playlist.tracks.push(...clean);
+      playlist.version = (playlist.version ?? 0) + 1;
       store.save();
     } else playlist = store.add({ name, tracks: clean, source: 'custom' });
     await say(interaction, `Added ${clean.length === 1 ? `**${link(clean[0])}**` : count(clean.length)} to **${playlist.name}**.`);
   },
+  async sync(interaction) {
+    const playlist = findPlaylist(interaction);
+    const result = await syncPlaylist(shelfOf(interaction), playlist, loadLink, { link: interaction.options.getString('link') });
+    await say(interaction, `**${escapeMarkdown(playlist.name)}** now updates by itself. ${syncReply(shelfOf(interaction), playlist, result)} I'll check every 5 minutes while I'm on.`);
+  },
   async refresh(interaction) {
     const playlist = findPlaylist(interaction);
-    if (!playlist.url) throw new UserError('That playlist was made here, so there\'s nothing to refresh from.');
-    const before = playlist.tracks.length;
-    const { tracks, image } = await loadLink(new URL(playlist.url));
-    playlist.tracks = tracks;
-    if (image) playlist.image = image;
-    shelfOf(interaction).save();
-    await say(interaction, `Refreshed **${playlist.name}** from ${SOURCE_NAMES[playlist.source]}: ${count(tracks.length)} (was ${before}).`);
+    const result = await syncPlaylist(shelfOf(interaction), playlist);
+    await say(interaction, `**${escapeMarkdown(playlist.name)}** · ${syncReply(shelfOf(interaction), playlist, result)} It has ${count(playlist.tracks.length)} now.`);
   },
   async delete(interaction) {
     const playlist = findPlaylist(interaction);
@@ -157,14 +163,16 @@ const playlistCommands = {
 
 async function playAll(interaction, playlist, mix) {
   if (!playlist.tracks.length) throw new UserError('That playlist is empty.');
-  const session = await joinFor(interaction.member, interaction.channel);
+  const session = joinFor(interaction.member, interaction.channel);
   session.player.playList(tag(mix ? shuffled(playlist.tracks) : playlist.tracks, interaction));
+  await session.connected;
   return `${mix ? '🔀 Shuffling' : '▶️ Playing'} **${escapeMarkdown(playlist.name)}** (${count(playlist.tracks.length)}).`;
 }
 
 const voiceCommands = {
   async on(interaction) {
-    const session = await joinFor(interaction.member, interaction.channel);
+    const session = joinFor(interaction.member, interaction.channel);
+    await session.connected;
     if (!await session.setVoice(true)) return say(interaction, 'Voice startup cancelled.');
     await say(interaction, voiceNotice(session.needsName));
   },
@@ -192,20 +200,23 @@ const voiceCommands = {
 
 const commands = {
   async play(interaction) {
+    const requestedAt = performance.now();
     if (!interaction.member.voice.channel) throw new UserError('Join a voice channel first, then try again.');
-    const [found, session] = await Promise.all([
-      find(interaction.options.getString('song')),
-      joinFor(interaction.member, interaction.channel),
-    ]);
+    const session = joinFor(interaction.member, interaction.channel); // joins while the song is being found
+    const found = await find(interaction.options.getString('song'));
+    if (session.closed) await session.connected.then(() => { throw new UserError('I was asked to leave before that song was ready.'); });
     const when = interaction.options.getString('when') ?? 'soon';
+    // Only single songs count as requests. A whole playlist would make everyone else's songs wait behind it.
+    const single = found.tracks.length === 1;
     const idle = !session.player.current;
     const { upcoming } = session.player;
     const firstOther = upcoming.findIndex((t) => !t.requested);
     const ahead = firstOther < 0 ? upcoming.length : firstOther;
-    session.player.add(tag(found.tracks, interaction).map((t) => ({ ...t, requested: true })), when);
-    const what = found.tracks.length === 1 ? `**${link(found.tracks[0])}**` : `**${found.name}** (${count(found.tracks.length)})`;
-    await say(interaction, idle || when === 'now' ? `▶️ Playing ${what}.` : when === 'end' ? `Added ${what} to the end of the queue.`
-      : ahead > 0 ? `${what} is coming up after ${ahead} other request${ahead === 1 ? '' : 's'}.` : `${what} plays next.`);
+    session.player.add(tag(found.tracks, interaction).map((t) => (single ? { ...t, requested: true } : t)), when, requestedAt);
+    await session.connected;
+    const what = found.tracks.length === 1 ? `**${link(found.tracks[0])}**` : `**${escapeMarkdown(found.name ?? 'that list')}** (${count(found.tracks.length)})`;
+    return idle || when === 'now' ? `▶️ Playing ${what}.` : when === 'end' ? `Added ${what} to the end of the queue.`
+      : ahead > 0 ? `${what} is coming up after ${ahead} other request${ahead === 1 ? '' : 's'}.` : `${what} plays next.`;
   },
   playlist: (interaction) => playlistCommands[interaction.options.getSubcommand()](interaction),
   voice: (interaction) => voiceCommands[interaction.options.getSubcommand()](interaction),
@@ -220,12 +231,13 @@ const commands = {
     await say(interaction, queueView(session.player));
   },
   async stats(i) {
-    const { starts, ready, lastMs, totalMs } = control(i).player.stats;
+    const { starts, transitions, ready, lastMs, totalMs } = control(i).player.stats;
     if (!starts) return say(i, 'No songs have started yet.');
     return say(i, [
       '**Playback this session**',
-      `Time from track selection to playback • Last ${Math.round(lastMs)} ms • Average ${Math.round(totalMs / starts)} ms`,
-      `Preload ready at selection • ${ready} of ${starts} starts`,
+      `Time to local playback • Last ${Math.round(lastMs)} ms • Average ${Math.round(totalMs / starts)} ms`,
+      'Timing starts at /play (including search and queue wait) or when another track is selected.',
+      transitions ? `Next source ready • ${ready} of ${transitions} transitions` : 'No next-song transitions yet.',
     ].join('\n'));
   },
   skip: async (i) => say(i, control(i).player.skip() ? '⏭️ Skipped.' : 'Nothing is playing.'),
@@ -243,9 +255,20 @@ const commands = {
   help: async (i) => say(i, HELP),
 };
 
+// The work starts first. Wait for Discord before sending either a result or an error.
+async function afterAck(work, acknowledgement) {
+  const [result, ack] = await Promise.allSettled([work, acknowledgement]);
+  if (ack.status === 'rejected') throw ack.reason;
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+
 async function onButton(interaction) {
   const [area, op, arg] = interaction.customId.split('|');
-  if (area === 'w') return interaction.launchActivity();
+  if (area === 'w') {
+    if (await tailscaleOn() === false) { startTailscale().catch(() => {}); throw new UserError(WINDOW_WAKING); }
+    return interaction.launchActivity();
+  }
 
   if (area === 'p') {
     if (op === 'queue') {
@@ -253,7 +276,10 @@ async function onButton(interaction) {
       const view = session ? queueView(session.player) : notice('The queue is empty.');
       return interaction.reply({ ...view, flags: MessageFlags.Ephemeral });
     }
-    await interaction.deferUpdate(); // the panel redraws itself
+    return afterAck(press(), interaction.deferUpdate()); // the panel redraws itself
+  }
+
+  async function press() {
     const session = control(interaction);
     const { player } = session;
     const actions = {
@@ -268,7 +294,6 @@ async function onButton(interaction) {
       stop: () => session.leave(),
     };
     await actions[op]?.();
-    return;
   }
 
   if (area === 'q') {
@@ -316,9 +341,10 @@ async function onPopup(interaction) {
   if (what.startsWith('pick')) {
     const track = playlist.tracks[Number(what.slice(4))];
     if (!track) return show({}, { status: 'That playlist has changed. Pick again.' });
-    const session = await joinFor(interaction.member, interaction.channel);
+    const session = joinFor(interaction.member, interaction.channel);
     const where = session.player.current ? settingsFor(interaction.user.id).press : 'now';
     session.player.add(tag([track], interaction).map((t) => ({ ...t, requested: true })), where === 'end' ? 'soon' : where);
+    await session.connected;
     const done = { now: `▶️ Playing **${link(track)}**.`, next: `**${link(track)}** plays next.`, end: `**${link(track)}** plays after the other requests.` };
     return show({}, { status: done[where] });
   }
@@ -343,6 +369,37 @@ async function onModal(interaction) {
   await interaction.editReply(await draw(interaction, state));
 }
 
+// Superseded questions still need a timely response, even during a slow search.
+const typing = new Map();
+async function suggestSongs(interaction) {
+  const key = `${interaction.guildId}/${interaction.user.id}`;
+  typing.get(key)?.();
+  const words = interaction.options.getFocused().trim();
+  if (!words || parseLink(words) || /^<?(?:https?:|spotify:)/i.test(words)) return interaction.respond([]);
+  const choices = await new Promise((resolve) => {
+    const finish = (results = []) => {
+      if (typing.get(key) !== finish) return;
+      typing.delete(key);
+      clearTimeout(timer);
+      clearTimeout(deadline);
+      resolve(results);
+    };
+    typing.set(key, finish);
+    const deadline = setTimeout(finish, 2400);
+    const timer = setTimeout(async () => {
+      try {
+        const results = await search(words, undefined, 5, 1);
+        if (typing.get(key) !== finish) return;
+        const songs = results.filter((t) => t.url && t.url.length <= 100).slice(0, 5);
+        if (songs.length) warm(songs[0]).catch(() => {});
+        finish(songs.map((t) => ({ name: trackLabel(t).slice(0, 100), value: t.url })));
+      } catch { finish(); }
+    }, 300);
+  });
+  await interaction.respond(choices);
+}
+
+const WINDOW_WAKING = 'Tailscale was off, so the window can\'t open yet. I\'m starting it now. Try again in about 15 seconds.';
 const PRIVATE = new Set(['stats', 'nowplaying', 'queue', 'help', 'playlist']); // only the person who typed it sees the reply
 
 /** /playlist browse opens the real window where that's set up. Everyone else gets the message version. */
@@ -351,6 +408,7 @@ async function openedWindow(interaction) {
   const name = interaction.options.getString('name');
   const playlist = name && shelfOf(interaction).get(name);
   if (name && !playlist) return false; // the normal reply explains what's wrong
+  if (await tailscaleOn() === false) { startTailscale().catch(() => {}); return false; } // it would open blank
   if (playlist) openAt(interaction.user.id, playlist.id);
   try { await interaction.launchActivity(); return true; } catch (error) {
     console.error('Couldn\'t open the Skipper window:', error.message);
@@ -362,10 +420,16 @@ export async function handleInteraction(interaction) {
   try {
     if (!interaction.inCachedGuild()) return;
     if (interaction.isAutocomplete()) {
+      if (interaction.commandName === 'play') return await suggestSongs(interaction);
       const typed = interaction.options.getFocused().toLowerCase();
       const matches = shelfOf(interaction).list().filter((p) => p.name.toLowerCase().includes(typed)).slice(0, 25);
       await interaction.respond(matches.map((p) => ({ name: `${p.name} (${count(p.tracks.length)})`.slice(0, 100), value: p.name })));
     } else if (interaction.isChatInputCommand()) {
+      if (interaction.commandName === 'play') {
+        typing.get(`${interaction.guildId}/${interaction.user.id}`)?.();
+        const reply = await afterAck(commands.play(interaction), interaction.deferReply({}));
+        return await say(interaction, reply);
+      }
       if (await openedWindow(interaction)) return;
       const quiet = PRIVATE.has(interaction.commandName);
       await interaction.deferReply(quiet ? { flags: MessageFlags.Ephemeral } : {});

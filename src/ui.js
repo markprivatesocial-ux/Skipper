@@ -24,7 +24,8 @@ export const notice = (text) => ({ embeds: [new EmbedBuilder().setColor(COLOR).s
 /** The "now playing" message with its buttons. */
 export function playerPanel(player, { voiceOn, voiceStarting, needsName, heard, hasWindow }) {
   const track = player.current;
-  if (!track) return { ...notice('Nothing is playing. Use `/play` or `/playlist browse` to start.'), components: [] };
+  const voiceLine = heard ? `\n🎙️ ${safe(heard.name, 40)}, I didn't understand${heard.text ? ` “${safe(heard.text, 80)}”` : ' that'}. Try “Skipper, next song”.` : '';
+  if (!track) return { ...notice('Nothing is playing. Use `/play` or `/playlist browse` to start.' + voiceLine), components: [] };
 
   const loops = { off: 'Loop off', queue: 'Looping queue', song: 'Looping song' };
   const status = player.paused ? '⏸️ Paused' : player.loading ? '⏳ Loading' : '▶️ Now playing';
@@ -35,11 +36,11 @@ export function playerPanel(player, { voiceOn, voiceStarting, needsName, heard, 
       `${track.artist ? `${safe(track.artist)} · ` : ''}${formatDuration(track.durationMs)}`,
       track.requested && track.requestedBy ? `Requested by <@${track.requestedBy}>` : '',
       next ? `\nUp next: ${safe(next.title, 80)}` : '',
-      heard ? `\n🎙️ ${safe(heard.name, 40)}: “${safe(heard.text, 80)}”${heard.unknown ? ' (I didn\'t understand that)' : ''}` : '',
+      voiceLine,
     ].filter(Boolean).join('\n'))
     .setFooter({ text: [
       `${player.upcoming.length} in queue`, `Volume ${player.volume}%`, loops[player.loop],
-      voiceStarting ? 'Voice starting…' : voiceOn ? (needsName ? 'Voice: say "Skipper" first' : 'Voice on') : 'Voice off',
+      voiceStarting ? 'Voice starting…' : voiceOn ? (needsName ? 'Voice: say "Skipper"' : 'Voice on') : 'Voice off',
     ].join('  •  ') });
   if (track.image) embed.setThumbnail(track.image);
   return {
@@ -99,7 +100,7 @@ export const HELP = {
     .setDescription('Join a voice channel, then play something.')
     .addFields(
       { name: 'Play music', value: '`/play` a song name or a link. It plays next, before the rest of a playlist. Links work from Spotify, Apple Music, YouTube, SoundCloud or Deezer\n`/queue` `/nowplaying` `/skip` `/previous` `/pause` `/resume` `/stop`\n`/volume` `/shuffle` `/loop` `/stats`' },
-      { name: 'Playlists (only you can see yours)', value: '`/playlist add` save a playlist from a link\n`/playlist import` save one from a CSV or text file\n`/playlist browse` open the pop-up with album covers. Use ⚙️ for light mode and other settings\n`/playlist play` play all of it\n`/playlist addsong` `/playlist refresh` `/playlist delete`' },
+      { name: 'Playlists (only you can see yours)', value: '`/playlist add` save a playlist from a link\n`/playlist import` save one from a CSV or text file\n`/playlist browse` open the pop-up with album covers. Use ⚙️ for light mode and other settings\n`/playlist play` play all of it\n`/playlist sync` add new songs by itself from an Apple Music link\n`/playlist addsong` `/playlist refresh` `/playlist delete`' },
       { name: 'Voice commands', value: 'Turn them on with `/voice on`, then say **Skipper** first:\n“Skipper, play” · “Skipper, pause” · “Skipper, next song” · “Skipper, go back”\n“Skipper, volume up” · “Skipper, volume fifty” · “Skipper, mute”\n“Skipper, shuffle” · “Skipper, loop this song” · “Skipper, start over”\n“Skipper, what song is this” · “Skipper, leave”\n“Skipper, play” *any song* · “Skipper, play playlist” *name*' },
       { name: 'Vote to skip', value: 'Use `/voteskip` for a majority vote. `/skip` still skips immediately.' },
       { name: 'Voice privacy', value: 'Speech is turned into text on the computer running the bot, then dropped. Nothing is recorded or sent anywhere. `/voice ignoreme` makes the bot skip your voice.' },

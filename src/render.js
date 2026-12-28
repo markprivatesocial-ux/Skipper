@@ -3,6 +3,7 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { formatDuration } from './tracks.js';
 
 // Discord shows a picture at most 550 x 350, so that's the layout size. It's drawn 3x larger to stay sharp.
+const mark = loadImage(new URL('./window/icon.png', import.meta.url)).catch(() => null);
 const W = 550;
 const H = 350;
 const SCALE = 3;
@@ -199,7 +200,7 @@ export async function drawPage({ title, note, image, items, look, empty = 'Nothi
     const size = (W - PAD * 2 - gap * 4) / 5;
     items.forEach((item, i) => {
       const x = PAD + (i % 5) * (size + gap);
-      const y = TOP + 2 + Math.floor(i / 5) * (size + 55);
+      const y = TOP + 2 + Math.floor(i / 5) * (size + 49);
       cover(ctx, art[i], x, y, size, theme);
       if (item.active) ring(ctx, x, y, size, accent);
       badge(ctx, String(item.number), x + 5, y + 5, accent);
@@ -213,7 +214,7 @@ export async function drawPage({ title, note, image, items, look, empty = 'Nothi
     const columns = large ? 1 : 2;
     const gap = 16;
     const width = (W - PAD * 2 - gap * (columns - 1)) / columns;
-    const height = (H - TOP - 6) / 5;
+    const height = (H - TOP - 17) / 5;
     const size = height - 9;
     items.forEach((item, i) => {
       // Numbers run down the first column, then the second.
@@ -233,5 +234,9 @@ export async function drawPage({ title, note, image, items, look, empty = 'Nothi
       if (time) write(ctx, time, x + width, y + size / 2 + (large ? 5 : 4), 80, text(large ? 14 : 11), theme.soft, 'right');
     });
   }
+  const icon = await mark;
+  ctx.globalAlpha = 0.54;
+  if (icon) ctx.drawImage(icon, W - 61, H - 16, 13, 13);
+  write(ctx, 'Skipper', W - 45, H - 6, 42, text(10, 600), theme.text);
   return canvas.encode('jpeg', 90);
 }

@@ -23,43 +23,58 @@ export async function lookup(ids, country, entity = 'song') {
   return (await response.json()).results ?? [];
 }
 
+/** Songs in Apple's store that match some words. */
+export async function searchApple(words, count = 20) {
+  const response = await get(`https://itunes.apple.com/search?${new URLSearchParams({ term: words, media: 'music', entity: 'song', limit: String(count) })}`);
+  if (!response.ok) throw new UserError('Apple Music isn\'t answering right now. Try again in a moment.');
+  return ((await response.json()).results ?? []).filter((r) => r.trackName).map(fromItunes);
+}
+
 /** Finds the song list in the data that every public Apple Music page carries. */
 export function parsePlaylistPage(html) {
   const data = scriptJson(html, 'serialized-server-data');
   if (!data) return null;
-  const songs = new Map();
+  const rows = [];
+  const catalog = [];
   let name;
   let image;
+  const more = html.includes('PlaylistPaginationIntent');
   const visit = (node) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) { node.forEach(visit); return; }
     if (typeof node.appleTitle === 'string') { name ??= node.appleTitle; image ??= picture({ url: node.artworkUrl }); }
-    // Page rows ("track lockups") and the catalog entries behind the page.
-    const row = node.title && Array.isArray(node.subtitleLinks) && node.duration;
-    const entry = node.attributes?.name && node.attributes?.artistName && node.attributes?.durationInMillis;
-    if (row) {
-      const url = node.contentDescriptor?.url ?? '';
-      const id = String(node.contentDescriptor?.identifiers?.storeAdamID ?? url ?? node.title);
-      if (!songs.has(id)) songs.set(id, makeTrack({
-        title: node.title, artist: node.subtitleLinks.map((a) => a.title).join(', '),
-        durationMs: node.duration, url, source: 'apple', image: picture(node.artwork),
-        album: node.tertiaryLinks?.[0]?.title,
-      }));
-    } else if (entry) {
-      const a = node.attributes;
-      const id = String(node.id ?? a.url);
-      if (!songs.has(id)) songs.set(id, makeTrack({
-        title: a.name, artist: a.artistName, durationMs: a.durationInMillis, url: a.url, source: 'apple',
-        album: a.albumName, image: picture(a.artwork),
-      }));
-    }
+    if (Array.isArray(node.subtitleLinks) && 'duration' in node) rows.push(node);
+    else if (node.attributes?.artistName && 'durationInMillis' in node.attributes) catalog.push(node);
     Object.values(node).forEach(visit);
   };
   visit(data);
   name ??= html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/)?.[1];
-  // The page only lists the start of a very long playlist, but it says how many songs there are.
-  const total = Number((html.match(/<meta[^>]+content="[^"]*?([\d,.]+) songs?\b/i)?.[1] ?? '').replace(/[,.]/g, '')) || 0;
-  return { name: name || 'Apple Music playlist', image, total, tracks: [...songs.values()] };
+  // Catalog metadata often repeats the visible rows. Count only one representation, in page order.
+  const visible = rows.length > 0;
+  const items = visible ? rows : catalog;
+  const shown = items.length;
+  const tracks = [];
+  for (const item of items) {
+    const a = item.attributes;
+    const title = visible ? item.title : a.name;
+    if (!title?.trim()) continue;
+    const id = visible ? item.contentDescriptor?.identifiers?.storeAdamID : item.id;
+    const track = makeTrack(visible ? {
+      title, artist: item.subtitleLinks.map((l) => l.title).join(', '), durationMs: item.duration,
+      url: item.contentDescriptor?.url, source: 'apple', image: picture(item.artwork), album: item.tertiaryLinks?.[0]?.title,
+    } : {
+      title, artist: a.artistName, durationMs: a.durationInMillis, url: a.url, source: 'apple',
+      album: a.albumName, image: picture(a.artwork),
+    });
+    if (id) track.appleId = String(id);
+    tracks.push(track);
+  }
+  // A capped page can claim its visible count is the entire playlist.
+  const capped = more || shown >= 300;
+  const description = html.match(/<meta\b(?=[^>]*(?:name=["']description["']|property=["']og:description["']))[^>]*>/i)?.[0];
+  const count = description?.match(/content=["'][^>]*?(\d[\d,.]*) songs?\b/i)?.[1];
+  const total = capped || !count ? null : Number(count.replace(/[,.]/g, ''));
+  return { name: name || 'Apple Music playlist', image, shown, total, tracks, capped, partial: capped || shown < total };
 }
 
 export async function loadApple(url) {
@@ -76,14 +91,16 @@ export async function loadApple(url) {
   }
   if (type === 'album' && /^\d+$/.test(id)) {
     const results = await lookup(id, country);
-    const tracks = results.filter((r) => r.kind === 'song').map(fromItunes);
+    const rows = results.filter((r) => r.wrapperType !== 'collection');
+    const tracks = rows.filter((r) => r.kind === 'song' && r.trackName).map(fromItunes);
     if (!tracks.length) throw new UserError('Apple Music couldn\'t find that album.');
-    return { name: results[0].collectionName, image: tracks[0].image, tracks };
+    const total = results.find((r) => r.wrapperType === 'collection')?.trackCount ?? null;
+    return { name: results[0].collectionName, image: tracks[0].image, tracks, total, shown: rows.length, partial: rows.length < total };
   }
   if (type === 'playlist' && /^pl\.[\w-]+$/.test(id)) {
     const response = await get(`https://music.apple.com/${country}/playlist/${id}`);
     const result = response.ok ? parsePlaylistPage(await response.text()) : null;
-    if (result?.tracks.length) return { ...result, partial: result.total > result.tracks.length };
+    if (result?.tracks.length) return result;
     throw new UserError('I couldn\'t read that Apple Music playlist. In Apple Music, open the playlist, turn on "Show on My Profile", then use Share > Copy Link.');
   }
   throw new UserError('I can open Apple Music songs, albums and shared playlists. That link is something else, or a playlist that hasn\'t been shared yet.');

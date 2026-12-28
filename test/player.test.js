@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { NoSubscriberBehavior } from '@discordjs/voice';
 import { ffmpegPath } from '../src/config.js';
 import { Player } from '../src/player.js';
+import { NoMatch } from '../src/sources/index.js';
 
 let server;
 let base;
@@ -60,11 +61,13 @@ test('plays through the queue and reports the end', async () => {
   const p = makePlayer();
   let finished = 0;
   p.on('finished', () => { finished++; });
-  p.add([track('short1'), track('short2')]);
+  p.add([track('short1'), track('short2')], 'now', performance.now() - 2000);
+  await until(() => playing(p));
+  assert.ok(p.stats.lastMs >= 2000, 'the search before add counts towards startup');
+  assert.equal(p.stats.transitions, 0);
   await until(() => p.index === 1 && playing(p));
-  assert.equal(p.stats.starts, 2);
+  assert.equal(p.stats.transitions, 1);
   assert.equal(p.stats.ready, 1);
-  assert.ok(p.stats.totalMs >= p.stats.lastMs);
   await until(() => finished === 1);
   assert.equal(p.current, null);
   p.add([track('long')]); // adding after the end starts again
@@ -147,9 +150,12 @@ test('skips a song that cannot be played, and gives up after several', async () 
   let finished = 0;
   q.on('finished', () => { finished++; });
   q.setLoop('queue');
-  q.add([1, 2, 3, 4, 5, 6].map(() => track('broken')));
+  let failures = 0;
+  q.on('trackError', () => { failures++; });
+  q.add([track('broken'), track('broken')]);
   await until(() => finished === 1);
   assert.equal(q.current, null);
+  assert.equal(failures, 4, 'a short loop of genuine errors keeps the four-failure rule');
   q.destroy();
 });
 
@@ -195,20 +201,70 @@ test('a friend\'s request plays before the rest of a playlist', async () => {
   p.destroy();
 });
 
-test('a preload failing during a skip gets one fresh attempt', async (t) => {
-  const preload = Promise.withResolvers();
-  let attempts = 0;
+test('five missing songs keep their turns and the sixth plays, even with repeat enabled', async (t) => {
   const p = makePlayer(async (song) => {
-    if (song.title === 'second' && ++attempts === 1) return preload.promise;
-    return { url: `${base}/long.mp3`, headers: {}, durationMs: 30_000 };
+    if (song.title !== 'six') throw new NoMatch('not found');
+    return { url: `${base}/long.mp3`, durationMs: 30_000 };
   });
   t.after(() => p.destroy());
-  p.add([track('first'), track('second')]);
-  await until(() => attempts === 1);
-  p.skip();
-  preload.reject(new Error('interrupted'));
+  const missed = [];
+  p.on('trackError', (song) => missed.push(song.title));
+  p.setLoop('queue');
+  const titles = ['one', 'two', 'three', 'four', 'five'];
+  p.add([...titles, 'six'].map((name) => track(name)));
   await until(() => playing(p));
-  assert.equal(p.current.title, 'second');
-  assert.equal(attempts, 2);
-  assert.equal(p.stats.ready, 0);
+  assert.deepEqual(missed, titles);
+  assert.equal(p.current.title, 'six');
+  assert.equal(p.failures, 0);
+  p.stop();
+  p.add(titles.map((name) => track(name)));
+  await until(() => !p.current);
+  assert.equal(missed.length, 10, 'an entirely missing queue stops after one pass');
+});
+
+test('prepares B at 300ms, warms C and D once, and cancels stale work on skips and stop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fetched = [], warmed = [], stopped = [];
+  const pending = Promise.withResolvers();
+  const p = new Player({
+    resolveAudio: async ({ title }) => {
+      fetched.push(title);
+      if (title === 'D') await pending.promise;
+      return { title, stop: () => stopped.push(title) };
+    },
+    warm: async ({ title }) => { warmed.push(title); },
+    openAudio: (source) => ({ stop: source.stop, resource: { playbackDuration: 0 } }),
+  });
+  t.mock.method(p.audio, 'play', () => {});
+  t.after(() => p.destroy());
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  p.add(['A', 'B', 'C', 'D'].map((title) => track(title)));
+  await settle();
+  t.mock.timers.tick(299);
+  assert.deepEqual(fetched, ['A']);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(fetched, ['A', 'B']);
+  t.mock.timers.tick(900);
+  assert.deepEqual(warmed, ['C', 'D']);
+  p.skip();
+  p.skip();
+  await settle();
+  assert.equal(p.current.title, 'C');
+  assert.deepEqual(stopped, ['A', 'B']);
+  t.mock.timers.tick(300);
+  assert.deepEqual(fetched, ['A', 'B', 'C', 'D']);
+  p.add([track('E', { requested: true }), track('F')]);
+  p.shuffle(); // E must move ahead of the pending D
+  pending.resolve();
+  await settle();
+  assert.deepEqual(stopped, ['A', 'B', 'D']);
+  t.mock.timers.tick(300);
+  await settle();
+  assert.deepEqual(fetched, ['A', 'B', 'C', 'D', 'E']);
+  p.stop();
+  await settle();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(stopped, ['A', 'B', 'D', 'C', 'E']);
+  assert.deepEqual(warmed, ['C', 'D']);
 });

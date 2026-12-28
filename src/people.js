@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
+import { writeFileSafely } from './store.js';
 
 const FILE = path.join(DATA_DIR, 'people.json');
 
@@ -25,7 +26,5 @@ export const settingsFor = (userId) => ({ ...DEFAULTS, ...(Object.hasOwn(load(),
 export function changeSetting(userId, key, value) {
   if (!Object.hasOwn(CHOICES, key) || !Object.hasOwn(CHOICES[key], value)) return;
   load()[userId] = { ...people[userId], [key]: value };
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(`${FILE}.tmp`, JSON.stringify(people));
-  fs.renameSync(`${FILE}.tmp`, FILE);
+  writeFileSafely(FILE, JSON.stringify(people));
 }

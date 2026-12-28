@@ -54,18 +54,27 @@ export async function installYtdlp() {
   // Clear out older versions. One that's playing a song right now stays until next time.
   for (const old of fs.readdirSync(BIN_DIR)) {
     if (old.startsWith('yt-dlp') && old !== path.basename(folder) && old !== path.basename(YTDLP_VERSION_FILE)) {
-      try { fs.rmSync(path.join(BIN_DIR, old), { recursive: true, force: true }); } catch { /* still in use */ }
+      // Windows won't rename a folder that's in use. Checking that first means a running yt-dlp never loses half its files.
+      const doomed = path.join(BIN_DIR, 'yt-dlp-old');
+      try {
+        fs.rmSync(doomed, { recursive: true, force: true });
+        fs.renameSync(path.join(BIN_DIR, old), doomed);
+        fs.rmSync(doomed, { recursive: true, force: true });
+      } catch { /* still in use */ }
     }
   }
   return version;
 }
 
-/** Music sites change often, so the bot calls this at every start and once a day. */
+/** Music sites change often, so the bot calls this at every start and once a day. True if there's a new version to switch to. */
 export async function updateYtdlp() {
-  if (process.env.YTDLP_PATH) return;
+  if (process.env.YTDLP_PATH) return false;
   if (windows) {
-    if (await latestVersion() !== installedVersion()) await installYtdlp();
+    if (await latestVersion() === installedVersion()) return false;
+    await installYtdlp();
+    return true;
   } else {
     spawn(ytdlpPath(), ['--ignore-config', '-U'], { stdio: 'ignore' }).on('error', () => {});
+    return false;
   }
 }

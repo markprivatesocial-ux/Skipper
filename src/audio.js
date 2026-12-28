@@ -52,6 +52,9 @@ export class VolumeEncoder extends Transform {
   }
 }
 
+/** Runs ffmpeg once at startup, so Windows has already checked and loaded it when the first song plays. */
+export function warmUpAudio() { spawn(ffmpegPath(), ['-version'], { stdio: 'ignore', windowsHide: true }).on('error', () => {}); }
+
 /** Turns a resolved song into a stream of packets for Discord. */
 export function openAudio(source, { seekMs = 0, volume = 50, metadata } = {}) {
   const { url, headers = {}, stream } = source;

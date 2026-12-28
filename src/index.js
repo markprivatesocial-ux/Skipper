@@ -1,7 +1,13 @@
 import { ActivityType, Client, Events, GatewayIntentBits, OAuth2Scopes, PermissionFlagsBits } from 'discord.js';
 import { config } from './config.js';
 import { definitions, handleInteraction } from './commands.js';
+import { replaceHelper, startHelper, stopHelper } from './helper.js';
 import { allSessions, getSession } from './session.js';
+import { storeFor } from './store.js';
+import { startSync, stopReading } from './sync.js';
+import { startTailscale } from './tailscale.js';
+import { warmUpAudio } from './audio.js';
+import { loadTranscriber } from './voice/transcriber.js';
 import { startWindow } from './window-server.js';
 import { updateYtdlp } from './ytdlp-install.js';
 
@@ -32,9 +38,13 @@ client.once(Events.ClientReady, async () => {
     ],
   });
   await startWindow(client).catch((error) => console.error(`The Discord window is off: ${error.message}`));
+  startTailscale().catch(() => {});
   await Promise.all(client.guilds.cache.map(register));
+  startSync(() => client.guilds.cache.map((g) => storeFor(g.id)));
   tellApp(`invite ${invite}`);
   tellOnline();
+  // If voice commands are on somewhere, load the speech model now so it's ready when someone joins.
+  if (client.guilds.cache.some((g) => storeFor(g.id).settings.voice)) loadTranscriber().catch(() => {});
   if (inApp) return;
   console.log(`\n${client.user.username} is online in ${client.guilds.cache.size} server(s).`);
   console.log(`Add it to a server with this link:\n\n  ${invite}\n\nLeave this window open. Press Ctrl+C to stop the bot.\n`);
@@ -47,13 +57,19 @@ client.on(Events.VoiceStateUpdate, (before, after) => {
   if (before.channelId !== after.channelId) getSession(after.guild.id)?.checkAlone();
 });
 client.on(Events.Error, (error) => console.error('Discord:', error.message));
+process.on('uncaughtException', (error) => console.error('Unexpected problem:', error)); // one hiccup shouldn't end everyone's music
 process.on('unhandledRejection', (error) => console.error('Unexpected problem:', error));
 
 let closing = false;
 async function shutdown() {
   if (closing) return;
   closing = true;
-  for (const session of allSessions()) session.leave();
+  const sessions = allSessions();
+  for (const session of sessions) session.leave();
+  stopHelper();
+  stopReading();
+  // Give the player messages a moment to be removed, so no dead buttons stay behind.
+  await Promise.race([Promise.all(sessions.map((s) => s.cleaned)), new Promise((r) => { setTimeout(r, 1500); })]);
   await client.destroy();
   process.exit(0);
 }
@@ -61,7 +77,9 @@ process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 if (inApp) process.stdin.resume().on('end', shutdown).on('error', shutdown); // the window was closed
 
-const update = () => updateYtdlp().catch((error) => console.error(`Couldn't check for a yt-dlp update: ${error.message}`));
+startHelper();
+warmUpAudio();
+const update = () => updateYtdlp().then((changed) => { if (changed) replaceHelper(); }).catch((error) => console.error(`Couldn't check for a yt-dlp update: ${error.message}`));
 update();
 setInterval(update, 24 * 60 * 60_000).unref();
 

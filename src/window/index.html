@@ -1,63 +1,136 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Skipper</title>
+<script>
+  try { if (localStorage.getItem('theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch {}
+</script>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="app.css">
 </head>
 <body data-app="{{APP_ID}}">
-<aside>
-  <div class="brand"><img src="icon.png" alt="" width="34" height="34"><span>Skipper</span></div>
-  <h2 id="owner">Playlists</h2>
-  <nav id="playlists" aria-labelledby="owner"></nav>
-  <form id="add">
-    <label for="link">Add a playlist</label>
-    <div><input id="link" type="url" placeholder="Paste a link" autocomplete="off"><button type="submit">Add</button></div>
-  </form>
-  <button id="theme" class="quiet" type="button" aria-pressed="false">Dark mode</button>
-</aside>
-
-<main>
-  <header>
-    <div id="cover" class="art big"></div>
-    <div class="heading">
-      <h1 id="name">Loading…</h1>
-      <p id="count"></p>
-    </div>
-    <div class="actions">
-      <button id="playAll" class="main" type="button"><svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></svg>Play</button>
-      <button id="mix" type="button"><svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4V8.5h-1.6L6.9 18H2v-2.6h3.7L14.2 6H17zM2 6h4.9l2.4 2.7-1.7 1.9L5.7 8.6H2zm15 7l4 4-4 4v-2.5h-2.8l-2.5-2.8 1.7-1.9 2 2.2H17z"/></svg>Shuffle</button>
-      <input id="search" type="search" placeholder="Search songs" aria-label="Search songs, artists or albums">
-    </div>
-  </header>
-  <div class="columns" aria-hidden="true"><span></span><span>Song</span><span class="album">Album</span><span class="time">Time</span><span></span></div>
-  <div id="list" tabindex="0" role="listbox" aria-label="Songs"><div id="rows"></div></div>
-  <p id="empty" hidden></p>
-</main>
-
-<footer>
-  <div class="now">
-    <div id="nowArt" class="art"></div>
-    <div class="words"><strong id="nowTitle">Nothing playing</strong><span id="nowArtist">Join a voice channel and pick a song</span></div>
+<aside id="sidebar">
+  <div class="brand"><img src="icon.png" alt="" width="30" height="30">Skipper
+    <button type="button" id="closeMenu" title="Close menu" aria-label="Close menu"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></svg></button>
   </div>
-  <div class="center">
-    <div class="buttons">
+  <div id="desktopSearch">
+    <form id="finder" role="search">
+      <svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"/></svg>
+      <input id="findText" type="search" placeholder="Search any song" aria-label="Search any song" autocomplete="off" spellcheck="false" maxlength="200">
+    </form>
+  </div>
+  <nav aria-label="Skipper">
+    <button id="homeButton"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10l9-7 9 7v11h-6v-7H9v7H3z"/></svg>Home</button>
+    <button id="libraryButton" aria-controls="library" aria-expanded="true"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v16M7 4v16M12 4v16M16 5l5 14"/></svg>Library<svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div id="library">
+      <button id="queueButton"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></svg>Up next</button>
+      <button id="recentButton"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v6l3 2"/></svg>Recently played</button>
+    </div>
+    <div class="group">
+      <button id="playlistsButton" aria-controls="playlists" aria-expanded="true"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h10M3 11h8M3 16h5M20 16V4l-5 1v11 M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/></svg>Playlists<svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+      <button type="button" id="importList" title="Add a playlist" aria-label="Add a playlist"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+    </div>
+    <div id="playlists"></div>
+  </nav>
+</aside>
+<dialog id="drawer" aria-label="Menu"></dialog>
+<div id="top" role="region" aria-label="Player">
+  <button type="button" id="menu" title="Menu" aria-label="Menu" aria-controls="drawer" aria-expanded="false"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+  <div class="buttons">
       <button id="shuffle" type="button" title="Shuffle what's coming up" aria-label="Shuffle what's coming up"><svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4V8.5h-1.6L6.9 18H2v-2.6h3.7L14.2 6H17zM2 6h4.9l2.4 2.7-1.7 1.9L5.7 8.6H2zm15 7l4 4-4 4v-2.5h-2.8l-2.5-2.8 1.7-1.9 2 2.2H17z"/></svg></button>
       <button id="previous" type="button" title="Previous song" aria-label="Previous song"><svg viewBox="0 0 24 24"><path d="M5 5h2.6v14H5zM19.5 5v14L9 12z"/></svg></button>
       <button id="toggle" type="button" title="Play or pause" aria-label="Play or pause"><svg viewBox="0 0 24 24"><path class="play" d="M7.5 4.5v15l12-7.5z"/><path class="pause" d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/></svg></button>
       <button id="skip" type="button" title="Next song" aria-label="Next song"><svg viewBox="0 0 24 24"><path d="M16.4 5H19v14h-2.6zM4.5 5v14L15 12z"/></svg></button>
       <button id="loop" type="button" title="Repeat" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M17 1.5l4.5 4L17 9.5V6.8H7.2a2 2 0 0 0-2 2V11H2.6V8.8a4.6 4.6 0 0 1 4.6-4.6H17zM7 22.5l-4.5-4 4.5-4v2.7h9.8a2 2 0 0 0 2-2V13h2.6v2.2a4.6 4.6 0 0 1-4.6 4.6H7z"/></svg><i>1</i></button>
+  </div>
+  <div class="now">
+    <div id="nowArt" class="art"></div>
+    <div class="info">
+      <div class="words"><strong id="nowTitle">Nothing playing</strong><span id="nowArtist">Join a voice channel and pick a song</span></div>
+      <div class="progress"><span id="at">0:00</span><div class="bar"><div id="fill"></div></div><span id="length"></span></div>
     </div>
-    <div class="progress"><span id="at">0:00</span><div class="bar"><div id="fill"></div></div><span id="length">0:00</span></div>
+    <button type="button" id="savePlaying" title="Add to playlist" aria-label="Add to playlist" hidden><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12h8M12 8v8"/></svg></button>
   </div>
   <div class="side">
+    <button type="button" id="sound" title="Volume" aria-label="Volume" popovertarget="level"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 6q6 6 0 12"/></svg></button>
+    <div popover id="level"><label for="volume">Volume</label><input id="volume" type="range" min="0" max="100"></div>
     <button id="voice" type="button" title="Voice commands" aria-label="Voice commands"><svg viewBox="0 0 24 24"><path d="M12 14.5a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 0 0-7 0v5a3.5 3.5 0 0 0 3.5 3.5zM18.5 11a6.5 6.5 0 0 1-13 0H3.3a8.7 8.7 0 0 0 7.6 8.6V22h2.2v-2.4a8.7 8.7 0 0 0 7.6-8.6z"/></svg></button>
-    <svg class="speaker" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4.5v-15L7 9zM15 8.2a5 5 0 0 1 0 7.6v2.6a7.3 7.3 0 0 0 0-12.8z"/></svg>
-    <input id="volume" type="range" min="0" max="100" aria-label="Volume">
+    <button type="button" id="upNext" title="Up next" aria-label="Up next"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5"/></svg></button>
+    <button type="button" id="theme" title="Light mode" aria-label="Light mode"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1"/></svg></button>
   </div>
-</footer>
+  <button type="button" id="quick" title="Search any song" aria-label="Search any song" aria-controls="mobileSearch" aria-expanded="false"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"/></svg></button>
+</div>
+<div id="mobileSearch" hidden></div>
+<main>
+  <div id="home" hidden>
+    <h1>Home</h1>
+    <section aria-labelledby="cardsTitle">
+      <div class="sectionHead">
+        <h2 id="cardsTitle">Your playlists</h2>
+        <div id="cardsArrows" class="arrows" hidden>
+          <button type="button" id="cardsLeft" title="Previous your playlists" aria-label="Previous your playlists"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <button type="button" id="cardsRight" title="More your playlists" aria-label="More your playlists"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+        </div>
+      </div>
+      <div id="cards" class="strip" tabindex="0" role="group" aria-labelledby="cardsTitle"></div>
+    </section>
+    <section aria-labelledby="historyTitle">
+      <div class="sectionHead">
+        <h2 id="historyTitle">Recently played</h2>
+        <div id="historyArrows" class="arrows" hidden>
+          <button type="button" id="historyLeft" title="Previous recently played" aria-label="Previous recently played"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <button type="button" id="historyRight" title="More recently played" aria-label="More recently played"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+        </div>
+      </div>
+      <div id="history" class="strip" tabindex="0" role="group" aria-labelledby="historyTitle"></div>
+    </section>
+  </div>
+  <div id="collection">
+    <header>
+      <div id="cover" class="art big" hidden></div>
+      <div class="heading">
+        <h1 id="name">Loading…</h1>
+        <p id="count"></p>
+      </div>
+      <button id="report" type="button" hidden>Sync details</button>
+      <div class="actions" id="actions" hidden>
+        <button id="playAll" hidden class="main" type="button"><svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></svg>Play</button>
+        <button id="mix" hidden type="button"><svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4V8.5h-1.6L6.9 18H2v-2.6h3.7L14.2 6H17zM2 6h4.9l2.4 2.7-1.7 1.9L5.7 8.6H2zm15 7l4 4-4 4v-2.5h-2.8l-2.5-2.8 1.7-1.9 2 2.2H17z"/></svg>Shuffle</button>
+        <button id="sync" type="button" hidden>Sync</button>
+        <input id="search" type="search" placeholder="Search this playlist" aria-label="Search this playlist by song, artist or album">
+      </div>
+    </header>
+    <p id="syncStatus" role="status" hidden></p>
+    <div class="columns" id="columns" hidden aria-hidden="true"><span></span><span>Song</span><span class="album">Album</span><span class="time">Time</span><span></span></div>
+    <p id="empty" hidden></p>
+    <div id="list" tabindex="0" role="group" aria-label="Songs"><div id="rows"></div></div>
+  </div>
+</main>
+<div class="mark" aria-hidden="true"><img src="icon.png" width="16" height="16" alt="">Skipper</div>
+
+<dialog id="popup" aria-labelledby="dialogTitle">
+  <div class="sectionHead"><h2 id="dialogTitle"></h2><button type="button" id="dismiss" title="Close" aria-label="Close"><svg class="line" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></svg></button></div>
+  <p id="subject" hidden></p>
+  <form id="add" hidden>
+    <label for="link">Paste a playlist link</label>
+    <input id="link" type="url" placeholder="https://…" autocomplete="off" required>
+    <button type="submit" class="main">Add</button>
+  </form>
+  <form id="connectList" hidden>
+    <label for="syncLink">Paste your Apple Music playlist link</label>
+    <input id="syncLink" type="url" placeholder="https://…" autocomplete="off" maxlength="500" required>
+    <button type="submit" class="main">Sync</button>
+  </form>
+  <div id="destinations" hidden></div>
+  <form id="create" hidden>
+    <label for="newName">Playlist name</label>
+    <input id="newName" maxlength="80" autocomplete="off" required>
+    <button type="submit" class="main">Create and save</button>
+  </form>
+  <p id="problem" role="alert" hidden></p>
+</dialog>
 <div id="toast" role="status"></div>
 <script src="sdk.js"></script>
 <script src="app.js"></script>

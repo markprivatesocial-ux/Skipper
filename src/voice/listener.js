@@ -6,9 +6,10 @@ import { createSpeechDetector, loadTranscriber } from './transcriber.js';
 const { OpusEncoder } = createRequire(import.meta.url)('mediaplex');
 const RATE = 16000;
 const WINDOW = 512;
-const QUIET_MS = 600; // Discord stops sending audio when someone stops talking
+const QUIET_MS = 400; // Discord stops sending audio when someone stops talking
 const SECOND_LOOK_S = 5; // longer than this is a conversation, not worth a second look
-const MAX_COMMAND_S = 7; // nobody takes longer than this to say "next song"
+const MAX_COMMAND_S = 7;
+const TAIL_S = 5; // a command can come at the end of a long sentence
 const MAX_GAP_MS = 300;
 const TARGET = 0.09; // the loudness speech is brought up to
 const QUIET_NOISE = 0.0025; // anything softer than this is background, not someone talking
@@ -86,7 +87,10 @@ export class SpeakerPipeline {
     while (!this.detector.isEmpty()) {
       const { samples, start } = this.detector.front(false);
       this.detector.pop();
-      if (samples.length > MAX_COMMAND_S * RATE) continue;
+      if (samples.length > MAX_COMMAND_S * RATE) {
+        this.onSentence(samples.slice(-TAIL_S * RATE));
+        continue;
+      }
       const lead = this.#recentAudio(start - LEAD_IN, start);
       const padded = new Float32Array(lead.length + samples.length + RATE * 0.2);
       padded.set(lead);
@@ -107,10 +111,11 @@ export class SpeakerPipeline {
 
 /** Listens to everyone in one voice call and reports what each person said. */
 export class Listener {
-  constructor({ connection, isIgnored, onHeard }) {
+  constructor({ connection, isIgnored, onHeard, onForget }) {
     this.connection = connection;
     this.isIgnored = isIgnored;
     this.onHeard = onHeard;
+    this.onForget = onForget;
     this.speakers = new Map();
     this.open = new Set();
     this.running = false;
@@ -120,9 +125,13 @@ export class Listener {
   async start() {
     this.transcriber = await loadTranscriber();
     if (this.closed) return;
-    getLargeModel().then((ready) => ready && this.transcriber.loadLarge()).catch(() => {});
     this.running = true;
-    this.connection.receiver.speaking.on('start', this.onStart);
+    const { speaking } = this.connection.receiver;
+    speaking.on('start', this.onStart);
+    for (const id of speaking.users.keys()) this.#listenTo(id);
+    if (process.env.SMALL_VOICE_MODEL !== '1') {
+      getLargeModel().then((ready) => ready && this.running && this.transcriber.loadLarge()).catch(() => {});
+    }
   }
 
   stop() {
@@ -134,8 +143,9 @@ export class Listener {
   }
 
   forget(userId) {
-    this.connection.receiver.subscriptions.get(userId)?.destroy();
     this.speakers.delete(userId);
+    this.onForget?.(userId);
+    this.connection.receiver.subscriptions.get(userId)?.destroy();
   }
 
   #listenTo(userId) {
@@ -144,12 +154,20 @@ export class Listener {
 
     let speaker = this.speakers.get(userId);
     if (!speaker) {
-      speaker = new SpeakerPipeline(async (samples) => {
+      const active = () => this.running && this.speakers.get(userId) === speaker && !this.isIgnored(userId);
+      speaker = new SpeakerPipeline((samples) => {
+        if (!active()) return;
+        const at = Date.now();
         const [first, second] = this.transcriber.opinions(samples);
-        const ask = async (opinion) => (this.running ? opinion().catch(() => '') : '');
-        const short = samples.length < SECOND_LOOK_S * RATE;
-        this.onHeard(userId, await ask(first), second && short ? () => ask(second) : null);
+        const result = first(active).catch(() => '');
+        const again = second && samples.length < SECOND_LOOK_S * RATE ? () => second(active).catch(() => '') : null;
+        // Queue first passes immediately, but apply wake decisions in speech order for this person.
+        speaker.work = speaker.work.then(async () => {
+          const text = await result;
+          if (text !== null && active()) await this.onHeard(userId, text, again, at, active);
+        }).catch(() => console.error('Voice command failed.'));
       });
+      speaker.work = Promise.resolve();
       this.speakers.set(userId, speaker);
     }
     const stream = receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: QUIET_MS } });

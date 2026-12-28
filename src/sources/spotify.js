@@ -57,28 +57,37 @@ async function viaApi(type, id) {
   const { name, images } = await api(type === 'album' ? `/albums/${id}` : `/playlists/${id}?fields=name,images`);
   const image = images?.[0]?.url;
   const tracks = [];
+  let total = null;
+  let shown = 0;
+  let partial = false;
   let page = type === 'album' ? `/albums/${id}/tracks?limit=50` : `/playlists/${id}/items?limit=50`;
   while (page) {
     const body = await api(page);
+    if (body.total != null && total != null && body.total !== total) partial = true;
+    total ??= body.total ?? null;
+    shown += body.items?.length ?? 0;
     for (const entry of body.items ?? []) {
-      const track = type === 'album' ? entry : entry.item ?? entry.track;
+      const track = type === 'album' ? entry : entry?.item ?? entry?.track;
       if (track?.name && track.type !== 'episode') tracks.push(fromApi(type === 'album' ? { ...track, album: { name, images } } : track));
     }
     page = body.next;
   }
-  return { name, image, tracks };
+  return { name, image, tracks, total, shown, partial: partial || shown < total };
 }
 
 /** Reads the track list out of Spotify's public embed player (about 100 songs at most). */
-export function parseEmbed(html) {
+export function parseEmbed(html, type) {
   const entity = scriptJson(html, '__NEXT_DATA__')?.props?.pageProps?.state?.data?.entity;
   if (!entity?.name) return null;
   const linkOf = (uri) => (uri ? `https://open.spotify.com/${uri.split(':').slice(1).join('/')}` : '');
-  const list = entity.trackList ?? [entity];
+  const list = entity.trackList ?? (type === 'track' ? [entity] : null);
+  if (!Array.isArray(list)) return null;
   return {
     name: entity.name,
+    total: entity.tracks?.total ?? entity.trackCount ?? entity.totalTracks ?? null,
+    shown: list.length,
     image: (entity.coverArt?.sources ?? entity.visualIdentity?.image)?.[0]?.url,
-    tracks: list.filter((t) => t.title || t.name).map((t) => makeTrack({
+    tracks: list.filter((t) => t?.title || t?.name).map((t) => makeTrack({
       title: t.title || t.name,
       artist: (t.artists?.map((a) => a.name).join(', ') || t.subtitle || '').replace(/\u00a0/g, ' '),
       durationMs: t.duration,
@@ -103,9 +112,9 @@ export async function loadSpotify(url) {
     }
   }
   const response = await get(`https://open.spotify.com/embed/${type}/${id}`);
-  const result = response.ok ? parseEmbed(await response.text()) : null;
+  const result = response.ok ? parseEmbed(await response.text(), type) : null;
   if (!result?.tracks.length) {
     throw new UserError('I couldn\'t read that Spotify link. If the playlist is private, make it public or connect Spotify (see the README).');
   }
-  return { ...result, single: type === 'track', partial: type !== 'track' && result.tracks.length >= 100 };
+  return { ...result, single: type === 'track', partial: type !== 'track' && (result.shown >= 100 || result.shown < result.total) };
 }

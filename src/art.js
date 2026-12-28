@@ -60,6 +60,8 @@ function apply(track, found) {
   if (found?.durationMs && !track.durationMs) track.durationMs = found.durationMs; // lists from a file often leave this out
 }
 
+const RETRY_MS = 60_000;
+const rested = new WeakMap(); // track -> when a lookup that failed may be tried again
 const busy = new WeakMap(); // track -> the lookup already running for it
 
 /**
@@ -67,18 +69,18 @@ const busy = new WeakMap(); // track -> the lookup already running for it
  * some are still loading; those are ready next time. Resolves to true if anything changed.
  */
 export async function ensureArt(tracks, waitMs = 2500) {
-  const missing = tracks.filter((t) => t && t.image === undefined && (t.url || t.source === 'custom') && !busy.has(t));
+  const missing = tracks.filter((t) => t && t.image === undefined && (t.url || t.source === 'custom') && !busy.has(t) && (rested.get(t) ?? 0) < Date.now());
   const apple = missing.filter((t) => t.source === 'apple');
   const others = missing.filter((t) => finders[t.source]);
   if (apple.length) {
-    const work = findApple(apple).catch(() => {}).finally(() => apple.forEach((t) => busy.delete(t)));
+    const work = findApple(apple).catch(() => { for (const t of apple) if (t.image === undefined) rested.set(t, Date.now() + RETRY_MS); }).finally(() => apple.forEach((t) => busy.delete(t)));
     apple.forEach((t) => busy.set(t, work));
   }
   let next = 0;
   const worker = async () => {
     while (next < others.length) {
       const track = others[next++];
-      try { apply(track, await finders[track.source](track)); } catch { /* try again another time */ }
+      try { apply(track, await finders[track.source](track)); } catch { rested.set(track, Date.now() + RETRY_MS); }
       busy.delete(track);
     }
   };

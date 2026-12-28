@@ -69,3 +69,57 @@ test('with the name turned off, clear phrases work alone and everyday words don\
   }
   assert.equal(type('play Mr. Brightside', off), null);
 });
+
+test('an exact command can follow a late name or come just before it', () => {
+  assert.equal(type('this song is so bad, Skipper, next song'), 'skip');
+  assert.equal(type('we have been waiting for a while, Skipper, next song'), 'skip');
+  assert.equal(type('next song, Skipper'), 'skip');
+  assert.equal(type('I think Kipper next song'), null);
+  assert.equal(type('I think Skipper next sun'), null);
+  assert.equal(type('we should go back, Skipper'), null);
+  assert.equal(type('Hipper, next song'), 'skip');
+  assert.equal(type('Hipper, up'), 'volumeUp');
+});
+
+test('ordinary chat and distant name matches do nothing', () => {
+  assert.equal(type("it's super quiet"), null);
+  assert.equal(type('chop her down'), null);
+  assert.equal(type('creeper, go back'), null);
+  assert.equal(type('whatever'), null);
+  assert.equal(type('cover'), null);
+  assert.equal(type('escape'), null);
+  assert.equal(type('guitar'), null);
+  assert.equal(type('cooper'), null);
+  for (const word of ['whatever', 'cover', 'escape', 'guitar', 'cooper', 'creeper']) {
+    assert.equal(type(word + ' pause'), null, word);
+  }
+  assert.equal(type('super go'), null);
+  assert.equal(type('super up'), null);
+  assert.equal(type('super down'), null);
+});
+
+test('everyday requests keep the original song words', () => {
+  const play = { type: 'play', query: 'here comes the sun' };
+  assert.deepEqual(parseCommand('Skipper, put on Here Comes the Sun'), play);
+  assert.deepEqual(parseCommand('Skipper, queue Here Comes the Sun'), play);
+  assert.deepEqual(parseCommand('Skipper, cue Here Comes the Sun'), play);
+  assert.deepEqual(parseCommand('Skipper, add Here Comes the Sun'), play);
+  assert.deepEqual(parseCommand('Skipper, throw on Here Comes the Sun'), play);
+  assert.equal(type('Skipper, stop playing'), 'pause');
+  assert.equal(type('Skipper, stop the music'), 'pause');
+  assert.equal(type('Skipper, turn this up'), 'volumeUp');
+  assert.equal(type('Skipper, turn it down'), 'volumeDown');
+  assert.equal(type('Skipper, louder'), 'volumeUp');
+  assert.equal(type('Skipper, quieter'), 'volumeDown');
+  assert.equal(type('Skipper, skip this'), 'skip');
+  assert.equal(type('Skipper, next one'), 'skip');
+  assert.equal(type('put on Here Comes the Sun', { needsName: false }), null);
+  assert.deepEqual(parseCommand('Skipper play You', { waitForTitle: true }), { type: 'play', query: 'you' });
+  assert.deepEqual(parseCommand('Skipper put on You'), { type: 'play', query: 'you' });
+});
+
+test('talking about Skipper does not queue a song', () => {
+  for (const text of ['tell skipper add me on discord', 'the bot skipper queue is long']) assert.equal(parseCommand(text), null, text);
+  assert.deepEqual(parseCommand('dude skipper play blinding lights'), { type: 'play', query: 'blinding lights' });
+  assert.equal(parseCommand('skipper play next').type, 'skip');
+});

@@ -42,39 +42,69 @@ async function create() {
     moonshine: { encoder: FILES.encoder, mergedDecoder: FILES.decoder }, tokens: FILES.tokens,
   }, 2));
   let large = null;
-  const loadLarge = async () => {
-    if (large || !largeModelReady()) return;
+  let loadingLarge = null;
+  const loadLarge = () => (loadingLarge ??= readLarge().finally(() => { loadingLarge = null; }));
+  const readLarge = async () => {
+    if (large || process.env.SMALL_VOICE_MODEL === '1' || !largeModelReady()) return;
     const file = (name) => path.join(LARGE_DIR, name);
     large = await OfflineRecognizer.createAsync(model({
       transducer: { encoder: file('encoder.int8.onnx'), decoder: file('decoder.int8.onnx'), joiner: file('joiner.int8.onnx') },
       tokens: file('tokens.txt'), modelType: 'nemo_transducer',
     }, Math.max(2, Math.min(4, Math.floor(os.availableParallelism() / 2)))));
   };
-  await loadLarge().catch((error) => console.error('The better speech model didn\'t load:', error.message));
-
-  let queue = Promise.resolve();
-  let waiting = 0;
-  const run = (recognizer, samples) => {
-    if (waiting >= MAX_WAITING) return Promise.resolve(''); // too far behind to be useful
-    waiting++;
-    const job = queue.then(async () => {
-      const stream = recognizer.createStream();
-      stream.acceptWaveform({ samples, sampleRate: 16000 });
-      await recognizer.decodeAsync(stream);
-      return recognizer.getResult(stream).text.trim();
-    }).finally(() => { waiting--; });
-    queue = job.catch(() => {});
-    return job;
-  };
+  // The small model can listen while the larger one loads.
+  const { run, stats } = recognitionQueue();
   return {
-    loadLarge,
+    loadLarge, stats,
     /**
      * Audio is turned into text in memory on this computer and then dropped.
      * Returns one function per model. They mishear different things, so the second
      * is worth asking when the first one didn't catch a command.
      */
-    opinions: (samples) => [large, small].filter(Boolean).map((recognizer) => () => run(recognizer, samples)),
+    opinions: (samples) => [large, small].filter(Boolean).map((recognizer, i) =>
+      (active) => run(recognizer, samples, i > 0, active)),
   };
+}
+
+/** One decode at a time across all calls. New speech can displace a queued second opinion. */
+export function recognitionQueue() {
+  const first = [], retries = [];
+  const stats = { overload: 0, errors: 0, empty: 0 };
+  let busy = false;
+
+  async function drain() {
+    if (busy) return;
+    busy = true;
+    while (first.length || retries.length) {
+      const { recognizer, samples, active, resolve } = first.shift() ?? retries.shift();
+      try {
+        if (!active()) { resolve(null); continue; }
+        const stream = recognizer.createStream();
+        stream.acceptWaveform({ samples, sampleRate: 16000 });
+        await recognizer.decodeAsync(stream);
+        const text = recognizer.getResult(stream).text.trim();
+        if (!text) stats.empty++;
+        resolve(active() ? text : null);
+      } catch {
+        stats.errors++;
+        resolve('');
+      }
+    }
+    busy = false;
+  }
+
+  function run(recognizer, samples, retry = false, active = () => true) {
+    if (first.length + retries.length + Number(busy) >= MAX_WAITING) {
+      stats.overload++;
+      if (retry || !retries.length) return Promise.resolve(null);
+      retries.pop().resolve(null);
+    }
+    return new Promise((resolve) => {
+      (retry ? retries : first).push({ recognizer, samples, active, resolve });
+      drain();
+    });
+  }
+  return { run, stats };
 }
 
 /** Finds where speech starts and stops, so game noise and keyboards aren't transcribed. */

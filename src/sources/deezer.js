@@ -23,11 +23,17 @@ export async function loadDeezer(url) {
   if (type === 'track') return { name: info.title, tracks: [fromDeezer(info)], single: true };
 
   const tracks = [];
+  let total = info.nb_tracks ?? info.tracks?.total ?? null;
+  let shown = 0;
+  let partial = false;
   let next = `${API}/${type}/${id}/tracks?limit=100`;
   while (next?.startsWith(`${API}/`)) {
     const page = await api(next);
-    tracks.push(...page.data.map((t) => fromDeezer(t, type === 'album' ? info : null)));
+    if (page.total != null && total != null && total !== page.total) partial = true;
+    total ??= page.total ?? null;
+    shown += page.data.length;
+    tracks.push(...page.data.filter((t) => t?.title).map((t) => fromDeezer(t, type === 'album' ? info : null)));
     next = page.next;
   }
-  return { name: info.title, image: info.picture_medium ?? info.cover_medium, tracks };
+  return { name: info.title, image: info.picture_medium ?? info.cover_medium, tracks, total, shown, partial: partial || Boolean(next) || shown < total };
 }

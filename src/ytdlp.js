@@ -8,7 +8,7 @@ import { config, ffmpegPath, ROOT, UserError, ytdlpPath } from './config.js';
 const FOUND = 'SKIPPER_FOUND:';
 const MISSING = 'The audio helper (yt-dlp) is missing. Run setup again on the computer hosting the bot.';
 
-const baseArgs = () => [
+export const baseArgs = () => [
   '--ignore-config', '--no-warnings', '--no-progress',
   '--js-runtimes', `node:${process.execPath}`,
   '--ffmpeg-location', ffmpegPath(),
@@ -79,6 +79,7 @@ export function ytdlpJson(target, args = [], { timeoutMs = 60_000 } = {}) {
       // Playlists with a few unavailable songs exit non-zero but still print JSON.
       try {
         const json = JSON.parse(Buffer.concat(out).toString('utf8'));
+        if (code !== 0 && json?.entries && args.includes('--yes-playlist')) json.partial = true;
         if (json) return resolve(json);
       } catch { /* report the real reason below */ }
       reject(new UserError(explain(err) || `Could not load that link (code ${code}).`));

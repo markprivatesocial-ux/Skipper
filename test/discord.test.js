@@ -155,7 +155,10 @@ test('settings and playlists are saved to disk', async () => {
   assert.equal(Object.values(saved.playlists).at(-1).name, 'Kept');
 });
 
-test('buttons and views allow for the Discord window', async () => {
+test('buttons and views allow for the Discord window', async (t) => {
+  // Without this, the result depends on whether this computer has Tailscale on, and the test would open it.
+  const exists = fs.existsSync;
+  t.mock.method(fs, 'existsSync', (file) => !String(file).includes('Tailscale') && exists(file));
   let opened = 0;
   const i = interaction('button', { customId: 'w|open', launchActivity: async () => { opened++; } });
   await handleInteraction(i);
@@ -217,4 +220,118 @@ test('only a real Discord signature proves who is looking at the window', async 
   assert.equal(signedPerson(headersFor({ application_id: '8' }), known, '9', now), null, 'another app');
   assert.equal(signedPerson({ ...headersFor(), 'x-signature-timestamp': '1' }, known, '9', now), null, 'wrong time');
   assert.equal(signedPerson({}, known, '9', now), null, 'nothing');
+});
+
+test('the window\'s files get a new address whenever they change', async () => {
+  const { stampFiles } = await import('../src/window-server.js');
+  const page = stampFiles(fs.readFileSync(new URL('../src/window/index.html', import.meta.url), 'utf8'));
+  for (const name of ['app.css', 'sdk.js', 'app.js']) assert.match(page, new RegExp(`"${name.replace('.', '\\.')}\\?v=[0-9a-f]{10}"`));
+});
+
+test('only the owner can see, connect or sync a playlist in the window', async (t) => {
+  const { act, describe, listOf } = await import('../src/window-server.js');
+  const guild = { id: '777', name: 'Test', members: { fetch: async (id) => ({ id }), cache: new Map() } };
+  const owner = { userId: '42' };
+  const friend = { userId: '77' };
+  const shelf = storeFor(guild.id).for(owner.userId);
+  const mine = shelf.add({ name: 'Private mix', source: 'custom', tracks: [{ ...songs(1)[0], image: '' }] });
+  const link = 'https://music.apple.com/us/playlist/favorites/pl.abc';
+  const body = { do: 'sync', playlist: mine.id };
+  const page = [{ title: 'New', subtitleLinks: [{ title: 'Artist' }], duration: 10 }];
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(
+    `<meta name="description" content="Mix · 3,077 songs"><script id="serialized-server-data">${JSON.stringify(page)}</script>`));
+  assert.equal(describe(guild, owner).playlists[0].linked, false);
+  await assert.rejects(act(friend, guild, { ...body, link }), /deleted/);
+  await assert.rejects(act({}, guild, { ...body, link }), /tell who you are/);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(mine.follow, undefined);
+  assert.match((await act(owner, guild, { ...body, link })).say, /Added 1 song/);
+  assert.equal(mine.follow, link);
+  const status = describe(guild, owner).playlists[0];
+  assert.equal(status.linked, true);
+  assert.match(status.lastCheck.message, /Apple showed 1 of 3,077 songs/);
+  assert.equal(listOf(guild, friend, mine.id), null);
+  assert.deepEqual(describe(guild, friend).playlists, []);
+  await assert.rejects(act(friend, guild, body), /deleted/);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.match((await act(owner, guild, body)).say, /No changes/);
+  assert.equal(mine.tracks.length, 2);
+  const refresh = interaction('slash', { guildId: guild.id, commandName: 'playlist' }, { sub: 'refresh', name: mine.name });
+  await handleInteraction(refresh);
+  assert.equal(refresh.quiet, true);
+  assert.match(text(refresh.log), /Apple showed 1 of 3,077 songs/);
+});
+
+// Exercise the actual window script with a small stand-in for the DOM. No browser or Discord launch.
+test('the window retries failed loads, ignores late answers and keeps queue covers and selection', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const elements = new Map();
+  const get = (id) => {
+    if (!elements.has(id)) elements.set(id, {
+      dataset: {}, style: {}, value: '', classList: { toggle() {}, remove() {} },
+      addEventListener() {}, setAttribute() {}, replaceChildren() {},
+    });
+    return elements.get(id);
+  };
+  const script = fs.readFileSync(new URL('../src/window/app.js', import.meta.url), 'utf8');
+  const app = runInNewContext(script.replace(/start\(\);\s*$/, `
+    initial = 'mix'; // simulate an explicit /playlist browse instead of starting at Home
+    draw = drawSide = () => {};
+    ({
+      use(fn) { call = fn; },
+      apply, show, refresh,
+      select() { picked = 1; art.set(1, ['cover']); },
+      read() { return { displayed, title: songs[0]?.[0], picked, cover: art.get(shown[picked])?.[0] }; }
+    })
+  `), {
+    document: { getElementById: get, body: get('body'), documentElement: get('html') },
+    performance, clearTimeout, ResizeObserver: class { observe() {} },
+  });
+  const state = (version) => ({ playlists: [{ id: 'mix', name: 'Mix', count: 1, version }], queueVersion: 1, queue: 2, index: 0 });
+  const list = (version, title) => ({ tracks: [[title, 'Artist']], version });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  app.use(async () => list(4, 'Old'));
+  app.apply(state(4), 1);
+  await settle();
+  assert.equal(app.read().displayed, 4);
+  app.use(async () => { throw new Error('offline'); });
+  app.apply(state(5), 2);
+  await settle();
+  assert.equal(app.read().displayed, 4);
+  const slow = Promise.withResolvers();
+  let calls = 0;
+  app.use(() => { calls++; return slow.promise; });
+  app.apply(state(5), 3);
+  app.apply(state(5), 4);
+  assert.equal(calls, 1);
+  slow.resolve(list(5, 'New'));
+  await settle();
+  assert.equal(app.read().title, 'New');
+  const late = Promise.withResolvers();
+  app.use(() => late.promise);
+  const first = app.show('mix');
+  app.use(async () => list(6, 'Newest'));
+  await app.show('mix');
+  late.resolve(list(5, 'Late'));
+  await first;
+  assert.equal(app.read().title, 'Newest');
+  const rows = [1, 2].map((id) => ['Same', 'Band', '', 0, id]);
+  app.use(async () => ({ tracks: rows, version: 1 }));
+  await app.show('queue');
+  assert.ok(get('playAll').hidden && get('mix').hidden && get('sync').hidden);
+  app.select();
+  app.use(async () => ({ tracks: [...rows].reverse(), version: 2 }));
+  await app.show('queue', true);
+  assert.equal(app.read().picked, 0);
+  assert.equal(app.read().cover, 'cover');
+  await app.show('none');
+  assert.ok(get('playAll').hidden && get('mix').hidden && get('sync').hidden);
+  const poll = Promise.withResolvers();
+  calls = 0;
+  app.use(() => { calls++; return poll.promise; });
+  const refreshing = app.refresh();
+  await app.refresh();
+  assert.equal(calls, 1);
+  poll.resolve({ ...state(6), me: null }); // keep the "Who's there?" screen open during this poll
+  await refreshing;
 });
